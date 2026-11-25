@@ -95,7 +95,10 @@ const bends = new Set<BodyId>(["rElbow", "lElbow", "rKnee", "lKnee"]);
 
 function copyBody(pose: Pose): Record<BodyId, Point> {
   const next = {} as Record<BodyId, Point>;
-  for (const id of bodyIds) next[id] = { ...pose[id] };
+  for (const id of bodyIds) {
+    if (pose[id]) next[id] = { ...pose[id] };
+  }
+  if (!next.waist) next.waist = pose.waist ? { ...pose.waist } : { x: 0, y: 0 };
   return next;
 }
 
@@ -271,8 +274,7 @@ function along(origin: Point, toward: Point, lengthPx: number, clamp = true): Po
   return clamp ? clampPoint(point) : point;
 }
 
-export function fitAnalyzed(raw: Pose, clamp = true): Pose {
-  const rest = stand();
+export function fitAnalyzed(raw: Pose, clamp = true, rest: Pose = stand()): Pose {
   const next = copyBody(raw);
   const arms = [
     ["rShoulder", "rElbow", "rWrist", "rHand"],
@@ -324,14 +326,13 @@ function middle(a: Point, b: Point): Point {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
 }
 
-function fitCoords(value: unknown, inPlace: boolean) {
+function fitCoords(value: unknown, inPlace: boolean, rest: Pose = stand()) {
   let read: Pose;
   try {
     read = readJoints(value);
   } catch {
     throw new Error("AI가 적은 관절 좌표에 빠진 관절이 있습니다. 다시 만들어 주세요.");
   }
-  const rest = stand();
   const hip = middle(read.rHip, read.lHip);
   const flip = !inPlace && read.nose.x < hip.x;
   const srcShoulder = middle(read.rShoulder, read.lShoulder);
@@ -347,7 +348,7 @@ function fitCoords(value: unknown, inPlace: boolean) {
     placed[id] = { x: dstHip.x + dx, y: dstHip.y + (read[id].y - hip.y) * scale };
   }
   const worst = Math.max(...limbs.map(([a, b]) => Math.abs(pixels(placed[a], placed[b]) / pixels(rest[a], rest[b]) - 1)));
-  const fitted = fitAnalyzed(withFace(placed), false);
+  const fitted = fitAnalyzed(withFace(placed), false, rest);
   for (const side of ["r", "l"] as const) {
     const wrist = side === "r" ? "rWrist" : "lWrist";
     const knuckles = [1, 2, 3, 4].map((finger) => fitted[fingerJointIds(side, finger)[0]]);
@@ -361,7 +362,7 @@ function fitCoords(value: unknown, inPlace: boolean) {
 }
 
 export function poseFromFeedback(value: unknown, current: Pose): { pose: Pose; adjust: string } {
-  const { fitted, worst } = fitCoords(value, true);
+  const { fitted, worst } = fitCoords(value, true, current);
   const next = copyBody(fitted);
   for (const id of bodyIds) next[id] = clampPoint(fitted[id]);
   const pose = withFace(next);
@@ -380,8 +381,8 @@ export function poseFromFeedback(value: unknown, current: Pose): { pose: Pose; a
   };
 }
 
-export function poseFromCoords(value: unknown, airborne: boolean): { pose: Pose; adjust: string } {
-  const { fitted, scale, worst } = fitCoords(value, false);
+export function poseFromCoords(value: unknown, airborne: boolean, rest?: Pose): { pose: Pose; adjust: string } {
+  const { fitted, scale, worst } = fitCoords(value, false, rest);
   const edge = { top: VIEW.top + 0.03, left: VIEW.left + 0.03, right: VIEW.left + VIEW.width - 0.03 };
   const xs = bodyIds.map((id) => fitted[id].x);
   const top = Math.min(...bodyIds.map((id) => fitted[id].y));

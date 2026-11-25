@@ -3,7 +3,6 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSyn
 import path from "node:path";
 import ffmpegPath from "ffmpeg-static";
 import sharp from "sharp";
-import { characterPath } from "./cursorImage";
 import { buildOptions } from "./matteOptions";
 import { finishFrames } from "./pipeline";
 import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from "../src/methods";
@@ -228,8 +227,7 @@ export async function spriteFromVideo(video: string, count: number) {
   const promptPath = path.join(folder, "prompt.txt");
   const prompt = existsSync(promptPath) ? readFileSync(promptPath, "utf8") : "";
   const motion = prompt.match(/^Motion:\s*([A-Za-z0-9_-]+)/m)?.[1] ?? "sprite";
-  const palette = existsSync(characterPath) ? readFileSync(characterPath) : undefined;
-  const finished = await finishFrames(raw, palette);
+  const finished = await finishFrames(raw);
   finished.frames.forEach((frame, index) => {
     writeFileSync(path.join(spriteDir, `${motion}_${String(index).padStart(2, "0")}.png`), frame);
   });

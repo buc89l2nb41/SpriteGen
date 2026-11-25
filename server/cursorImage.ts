@@ -208,11 +208,13 @@ function readJsonObject(text: string): unknown {
 
 const POSE_COORDS_MODEL = "claude-sonnet-5-5-medium";
 
+const poseJointIds = (Object.keys(jointLabel) as BodyId[]).filter((id) => id !== "waist");
+
 export function readPoseJoints(value: unknown) {
   if (!value || typeof value !== "object") return null;
   const source = value as Record<string, unknown>;
   const joints: Record<string, { x: number; y: number }> = {};
-  for (const id of Object.keys(jointLabel) as BodyId[]) {
+  for (const id of poseJointIds) {
     const point = source[id] as { x?: unknown; y?: unknown } | undefined;
     if (!point || typeof point.x !== "number" || typeof point.y !== "number" || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
     joints[id] = { x: Number(point.x.toFixed(3)), y: Number(point.y.toFixed(3)) };
@@ -223,6 +225,7 @@ export function readPoseJoints(value: unknown) {
 export async function generatePoseCoords(options: {
   apiKey: string;
   moment: string;
+  body?: Record<string, { x: number; y: number }>;
   feedback?: { text: string; joints: Record<string, { x: number; y: number }> };
 }) {
   const agent = findAgent();
@@ -230,22 +233,30 @@ export async function generatePoseCoords(options: {
   const work = path.join(root, ".gen", `coords-${Date.now()}`);
   mkdirSync(work, { recursive: true });
   const outPath = path.join(work, "pose.json");
-  const example = stand();
   const sample: Record<string, { x: number; y: number }> = {};
-  for (const id of Object.keys(jointLabel) as BodyId[]) {
-    sample[id] = { x: Number(example[id].x.toFixed(3)), y: Number(example[id].y.toFixed(3)) };
+  if (options.body) {
+    for (const id of poseJointIds) sample[id] = options.body[id];
+  } else {
+    const example = stand();
+    for (const id of poseJointIds) {
+      sample[id] = { x: Number(example[id].x.toFixed(3)), y: Number(example[id].y.toFixed(3)) };
+    }
   }
   const task = options.feedback
     ? [
-      "Current pose of this moment:",
+      "Current pose of this body:",
       JSON.stringify(options.feedback.joints),
       `Pose: ${options.moment}`,
       `Feedback: ${options.feedback.text}`,
       "Start from the current pose and change it only as the feedback asks. Copy every joint the feedback does not need exactly as it is.",
       "When a limb turns, move the joints past it along with it, including the finger points of that hand.",
       "The current pose may have points slightly outside 0 to 1. That is allowed.",
+      "Write one pose, not a sequence.",
     ]
-    : [`Pose: ${options.moment}`];
+    : [
+      "Write one pose for the request. Do not write a sequence of moments.",
+      `Pose: ${options.moment}`,
+    ];
   const prompt = [
     "Write exactly one file and nothing else. Do not draw or generate an image.",
     `Save it to this exact path: ${outPath}`,
@@ -261,7 +272,9 @@ export async function generatePoseCoords(options: {
     "A fist folds every finger knuckle back toward the palm. An open hand keeps the fingers straight.",
     "Keep bones close to the example lengths. Change angles only.",
     "When the person stands on the ground, the lowest foot touches y = 0.9. When the person is in the air, both feet are above that.",
-    "Example standing body:",
+    options.body
+      ? "Example of the body currently on screen. Keep this person's proportions."
+      : "Example standing body:",
     JSON.stringify(sample),
     ...task,
   ].join("\n");

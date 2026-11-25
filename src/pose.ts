@@ -9,7 +9,7 @@ export type KnuckleId = `${"r" | "l"}${FingerBase}${1 | 2}`;
 export type FingerJointId = FingerId | KnuckleId;
 
 export type JointId =
-  | "nose" | "neck"
+  | "nose" | "neck" | "waist"
   | "rShoulder" | "rElbow" | "rWrist" | "rHand"
   | "lShoulder" | "lElbow" | "lWrist" | "lHand"
   | "rHip" | "rKnee" | "rAnkle" | "rToe"
@@ -19,7 +19,7 @@ export type JointId =
 
 export type BodyId = Exclude<JointId, "rEye" | "lEye" | "rEar" | "lEar">;
 
-export type Point = { x: number; y: number; z?: number };
+export type Point = { x: number; y: number; z?: number; turn?: number };
 export type Pose = Record<JointId, Point>;
 
 export type Frame = {
@@ -51,7 +51,7 @@ export const handles: BodyId[] = [
   ...leftFingerJoints,
   "rAnkle", "rToe", "rKnee", "rHip", "rWrist", "rHand", "rElbow", "rShoulder",
   ...rightFingerJoints,
-  "neck", "nose",
+  "neck", "waist", "nose",
 ];
 
 export const actorHandles: BodyId[] = handles.filter((id) => id !== "rHand" && id !== "lHand");
@@ -59,6 +59,7 @@ export const actorHandles: BodyId[] = handles.filter((id) => id !== "rHand" && i
 export const jointLabel: Record<BodyId, string> = {
   nose: "머리",
   neck: "목",
+  waist: "허리",
   rShoulder: "오른어깨",
   rElbow: "오른팔꿈치",
   rWrist: "오른손목",
@@ -110,6 +111,7 @@ export const jointLabel: Record<BodyId, string> = {
 const bodyJointColor: Partial<Record<BodyId, number>> = {
   nose: 0xff0000,
   neck: 0xff5500,
+  waist: 0xffc44d,
   rShoulder: 0xffaa00,
   rElbow: 0xffff00,
   rWrist: 0xaaff00,
@@ -258,7 +260,20 @@ function fillFinger(pose: Pose, side: "r" | "l", index: number, fallbackTip: Poi
   if (!hasPoint(pose[second])) pose[second] = along(pose[first], pose[tip], 0.55);
 }
 
-export function withFace(input: Partial<Record<FingerJointId, Point>> & Record<Exclude<BodyId, FingerJointId>, Point>): Pose {
+function placeWaist(source: { neck: Point; rHip: Point; lHip: Point; waist?: Point }): Point {
+  const hipY = (source.rHip.y + source.lHip.y) / 2;
+  const hipZ = ((source.rHip.z ?? 0) + (source.lHip.z ?? 0)) / 2;
+  const placed: Point = {
+    x: (source.rHip.x + source.lHip.x) / 2,
+    y: hipY * 0.72 + source.neck.y * 0.28,
+  };
+  if (Math.abs(hipZ) > 1e-6) placed.z = hipZ;
+  const turn = source.waist?.turn;
+  if (Number.isFinite(turn) && Math.abs(turn ?? 0) > 1e-4) placed.turn = turn;
+  return placed;
+}
+
+export function withFace(input: Partial<Record<FingerJointId | "waist", Point>> & Record<Exclude<BodyId, FingerJointId | "waist">, Point>): Pose {
   const nose = input.nose;
   const neck = input.neck;
   const dx = nose.x - neck.x;
@@ -277,6 +292,7 @@ export function withFace(input: Partial<Record<FingerJointId, Point>> & Record<E
   const left = fingerTips(pose.lWrist, pose.lHand);
   rightFingers.forEach((_, index) => fillFinger(pose, "r", index, right[index]));
   leftFingers.forEach((_, index) => fillFinger(pose, "l", index, left[index]));
+  pose.waist = placeWaist(pose);
   return pose;
 }
 
@@ -293,9 +309,9 @@ function extendTip(from: Point, to: Point, extraPx: number): Point {
   });
 }
 
-function body(points: Record<Exclude<BodyId, FingerJointId | "rHand" | "lHand" | "rToe" | "lToe">, [number, number]>): Pose {
+function body(points: Record<Exclude<BodyId, FingerJointId | "rHand" | "lHand" | "rToe" | "lToe" | "waist">, [number, number]>): Pose {
   const pose = {} as Record<BodyId, Point>;
-  for (const id of Object.keys(points) as Exclude<BodyId, FingerJointId | "rHand" | "lHand" | "rToe" | "lToe">[]) {
+  for (const id of Object.keys(points) as Exclude<BodyId, FingerJointId | "rHand" | "lHand" | "rToe" | "lToe" | "waist">[]) {
     pose[id] = point(points[id][0], points[id][1]);
   }
   pose.rHand = extendTip(pose.rElbow, pose.rWrist, HAND_PX);
@@ -357,11 +373,11 @@ function moveArm(pose: Pose, wristId: "rWrist" | "lWrist", target: Point): Pose 
   const solved = ikLeg(pose[shoulderId], pose[elbowId], pose[wristId], clampPoint(target));
   const dx = solved.ankle.x - pose[wristId].x;
   const dy = solved.ankle.y - pose[wristId].y;
-  const dz = (target.z ?? pose[wristId].z ?? 0) - (pose[wristId].z ?? 0);
+  const dz = (solved.ankle.z ?? 0) - (pose[wristId].z ?? 0);
   const moved: Pose = {
     ...pose,
     [elbowId]: solved.knee,
-    [wristId]: clampPoint({ ...solved.ankle, z: target.z ?? pose[wristId].z }),
+    [wristId]: solved.ankle,
   };
   const shift = (joint: BodyId) => {
     moved[joint] = clampPoint({ x: pose[joint].x + dx, y: pose[joint].y + dy, z: (pose[joint].z ?? 0) + dz });
@@ -396,7 +412,30 @@ export function moveSelection(pose: Pose, ids: BodyId[], target: Point): Pose {
   return withFace(moved);
 }
 
+const legJoints = new Set<BodyId>(["rHip", "lHip", "rKnee", "lKnee", "rAnkle", "lAnkle", "rToe", "lToe"]);
+
+export function waistTurn(pose: Pose) {
+  const turn = pose.waist?.turn;
+  return Number.isFinite(turn) ? turn ?? 0 : 0;
+}
+
+export function upperBodyIds() {
+  return bodyIds.filter((id) => id !== "waist" && !legJoints.has(id));
+}
+
 export function moveJoint(pose: Pose, id: BodyId, nextPoint: Point): Pose {
+  if (id === "waist") {
+    const point = clampPoint(nextPoint);
+    const dx = point.x - pose.waist.x;
+    const dy = point.y - pose.waist.y;
+    const dz = (point.z ?? 0) - (pose.waist.z ?? 0);
+    const moved: Pose = { ...pose };
+    for (const joint of upperBodyIds()) {
+      const from = pose[joint];
+      moved[joint] = clampPoint({ x: from.x + dx, y: from.y + dy, z: (from.z ?? 0) + dz });
+    }
+    return withFace(moved);
+  }
   if (isFingerJoint(id)) return bendFinger(pose, id, nextPoint);
   if (id === "rWrist" || id === "lWrist") return moveArm(pose, id, nextPoint);
   const point = clampPoint(nextPoint);
@@ -460,41 +499,101 @@ function rotateVector(vector: { x: number; y: number; z: number }, axis: { x: nu
   };
 }
 
-export function rotateSelectionAxis(pose: Pose, ids: BodyId[], axis: { x: number; y: number; z: number }, delta: number): Pose {
-  const unique = [...new Set(ids)];
-  const anchor = unique[unique.length - 1];
-  if (!anchor) return pose;
-  const pivot = poseVector(pose[anchor]);
-  const turning = unique.length === 1 ? descendants(anchor) : shiftedJoints(unique).filter((id) => id !== anchor);
+function orbitJoints(pose: Pose, ids: BodyId[], pivot: Point, axis: { x: number; y: number; z: number }, delta: number) {
+  const origin = poseVector(pivot);
   const next: Pose = { ...pose };
-  for (const id of turning) {
+  for (const id of ids) {
     const placed = poseVector(pose[id]);
     const turned = rotateVector(
-      { x: placed.x - pivot.x, y: placed.y - pivot.y, z: placed.z - pivot.z },
+      { x: placed.x - origin.x, y: placed.y - origin.y, z: placed.z - origin.z },
       axis,
       delta,
     );
-    next[id] = vectorPoint({ x: pivot.x + turned.x, y: pivot.y + turned.y, z: pivot.z + turned.z });
+    next[id] = vectorPoint({ x: origin.x + turned.x, y: origin.y + turned.y, z: origin.z + turned.z });
+  }
+  return next;
+}
+
+export function undoWaistTurn(pose: Pose): Pose {
+  const turn = waistTurn(pose);
+  if (Math.abs(turn) < 1e-4 || !pose.waist) return pose;
+  const next = orbitJoints(pose, upperBodyIds(), pose.waist, { x: 0, y: 1, z: 0 }, -turn);
+  next.waist = { ...pose.waist, turn: 0 };
+  return next;
+}
+
+export function rotateSelectionAxis(pose: Pose, ids: BodyId[], axis: { x: number; y: number; z: number }, delta: number): Pose {
+  const unique = [...new Set(ids)];
+  const anchor = unique[unique.length - 1];
+  if (!anchor || !pose[anchor]) return pose;
+  const turning = anchor === "waist" && unique.length === 1
+    ? upperBodyIds()
+    : unique.length === 1
+      ? descendants(anchor)
+      : shiftedJoints(unique).filter((id) => id !== anchor);
+  const next = orbitJoints(pose, turning, pose[anchor], axis, delta);
+  if (anchor === "waist" && unique.length === 1) {
+    const length = Math.hypot(axis.x, axis.y, axis.z) || 1;
+    const vertical = axis.y / length;
+    if (Math.abs(vertical) > 0.85) {
+      next.waist = { ...next.waist, turn: waistTurn(pose) + delta * Math.sign(vertical) };
+    }
   }
   return withFace(next);
 }
 
+const modelPoint = (x: number, y: number, z: number): Point => ({ x, y, z });
+
 export function stand(): Pose {
-  return body({
-    nose: [0.54, 0.15],
-    neck: [0.46, 0.23],
-    rShoulder: [0.5, 0.27],
-    rElbow: [0.55, 0.39],
-    rWrist: [0.53, 0.51],
-    lShoulder: [0.41, 0.29],
-    lElbow: [0.37, 0.41],
-    lWrist: [0.36, 0.53],
-    rHip: [0.49, 0.5],
-    rKnee: [0.5, 0.7],
-    rAnkle: [0.51, 0.9],
-    lHip: [0.42, 0.52],
-    lKnee: [0.41, 0.71],
-    lAnkle: [0.4, 0.9],
+  return withFace({
+    nose: modelPoint(0.5415, 0.2183, -0.0838),
+    neck: modelPoint(0.5373, 0.2671, -0.0838),
+    rShoulder: modelPoint(0.5408, 0.2961, -0.0083),
+    rElbow: modelPoint(0.5402, 0.375, 0.0571),
+    rWrist: modelPoint(0.6133, 0.4219, 0.1104),
+    rHand: modelPoint(0.6229, 0.4321, 0.1094),
+    lShoulder: modelPoint(0.5408, 0.2961, -0.1593),
+    lElbow: modelPoint(0.5402, 0.375, -0.2247),
+    lWrist: modelPoint(0.6133, 0.4219, -0.2779),
+    lHand: modelPoint(0.6229, 0.4321, -0.277),
+    rHip: modelPoint(0.5398, 0.5104, -0.0341),
+    rKnee: modelPoint(0.5487, 0.6986, -0.0126),
+    rAnkle: modelPoint(0.5338, 0.8676, 0.0151),
+    rToe: modelPoint(0.5613, 0.8823, 0.0152),
+    lHip: modelPoint(0.5398, 0.5104, -0.1335),
+    lKnee: modelPoint(0.5487, 0.6986, -0.1549),
+    lAnkle: modelPoint(0.5338, 0.8676, -0.1826),
+    lToe: modelPoint(0.5613, 0.8823, -0.1827),
+    rThumb1: modelPoint(0.6303, 0.4285, 0.1051),
+    rThumb2: modelPoint(0.6411, 0.4307, 0.1006),
+    rThumb: modelPoint(0.6637, 0.4422, 0.0926),
+    rIndex1: modelPoint(0.6533, 0.4409, 0.1186),
+    rIndex2: modelPoint(0.6627, 0.447, 0.1202),
+    rIndex: modelPoint(0.6781, 0.4607, 0.1202),
+    rMiddle1: modelPoint(0.6459, 0.4474, 0.1237),
+    rMiddle2: modelPoint(0.6554, 0.457, 0.1284),
+    rMiddle: modelPoint(0.67, 0.4736, 0.1316),
+    rRing1: modelPoint(0.6382, 0.4501, 0.1277),
+    rRing2: modelPoint(0.6451, 0.4595, 0.1328),
+    rRing: modelPoint(0.6566, 0.4772, 0.1375),
+    rPinky1: modelPoint(0.6299, 0.4529, 0.1299),
+    rPinky2: modelPoint(0.6343, 0.4611, 0.1327),
+    rPinky: modelPoint(0.6402, 0.4742, 0.1349),
+    lThumb1: modelPoint(0.6303, 0.4285, -0.2726),
+    lThumb2: modelPoint(0.6411, 0.4307, -0.2681),
+    lThumb: modelPoint(0.6637, 0.4422, -0.2601),
+    lIndex1: modelPoint(0.6533, 0.4409, -0.2862),
+    lIndex2: modelPoint(0.6627, 0.447, -0.2878),
+    lIndex: modelPoint(0.6781, 0.4607, -0.2877),
+    lMiddle1: modelPoint(0.6459, 0.4474, -0.2912),
+    lMiddle2: modelPoint(0.6554, 0.457, -0.2959),
+    lMiddle: modelPoint(0.67, 0.4736, -0.2992),
+    lRing1: modelPoint(0.6382, 0.4501, -0.2952),
+    lRing2: modelPoint(0.6451, 0.4595, -0.3004),
+    lRing: modelPoint(0.6566, 0.4772, -0.3051),
+    lPinky1: modelPoint(0.6299, 0.4529, -0.2974),
+    lPinky2: modelPoint(0.6343, 0.4611, -0.3002),
+    lPinky: modelPoint(0.6402, 0.4742, -0.3024),
   });
 }
 
@@ -610,40 +709,6 @@ export const presets: { id: string; label: string; pose: () => Pose }[] = [
   { id: "crouch", label: "앉기", pose: crouch },
 ];
 
-export function swapLimbs(pose: Pose): Pose {
-  const next = { ...pose };
-  const pairs: [BodyId, BodyId][] = [
-    ["rShoulder", "lShoulder"],
-    ["rElbow", "lElbow"],
-    ["rWrist", "lWrist"],
-    ["rHand", "lHand"],
-    ["rThumb1", "lThumb1"],
-    ["rThumb2", "lThumb2"],
-    ["rThumb", "lThumb"],
-    ["rIndex1", "lIndex1"],
-    ["rIndex2", "lIndex2"],
-    ["rIndex", "lIndex"],
-    ["rMiddle1", "lMiddle1"],
-    ["rMiddle2", "lMiddle2"],
-    ["rMiddle", "lMiddle"],
-    ["rRing1", "lRing1"],
-    ["rRing2", "lRing2"],
-    ["rRing", "lRing"],
-    ["rPinky1", "lPinky1"],
-    ["rPinky2", "lPinky2"],
-    ["rPinky", "lPinky"],
-    ["rHip", "lHip"],
-    ["rKnee", "lKnee"],
-    ["rAnkle", "lAnkle"],
-    ["rToe", "lToe"],
-  ];
-  for (const [front, back] of pairs) {
-    next[front] = pose[back];
-    next[back] = pose[front];
-  }
-  return withFace(next);
-}
-
 export const VIEW = { left: -0.15, top: -0.25, width: 1.3, height: 1.3 };
 
 export function clampPoint(value: Point): Point {
@@ -652,6 +717,7 @@ export function clampPoint(value: Point): Point {
     y: Math.min(0.97, Math.max(VIEW.top + 0.02, value.y)),
   };
   if (Number.isFinite(value.z)) point.z = Math.min(0.85, Math.max(-0.85, value.z ?? 0));
+  if (Number.isFinite(value.turn)) point.turn = value.turn;
   return point;
 }
 
@@ -662,7 +728,7 @@ export function frameFacing(frame: { facing?: number }) {
 const SIDE_DEPTH = 0.5;
 
 function sideSpine(pose: Pose, id: JointId): number | null {
-  if (id === "nose" || id === "neck" || id.endsWith("Eye") || id.endsWith("Ear")) return null;
+  if (id === "nose" || id === "neck" || id === "waist" || id.endsWith("Eye") || id.endsWith("Ear")) return null;
   if (id.includes("Hip") || id.includes("Knee") || id.includes("Ankle") || id.includes("Toe")) {
     return (pose.rHip.x + pose.lHip.x) / 2;
   }
@@ -729,50 +795,74 @@ export function lerpPose(a: Pose, b: Pose, t: number): Pose {
   }
   const neckZ = (a.neck.z ?? 0) * (1 - t) + (b.neck.z ?? 0) * t;
   if (Math.abs(neckZ) > 1e-6) out.neck = { ...out.neck, z: neckZ };
+  const turn = lerpAngle(waistTurn(a), waistTurn(b), t);
+  out.waist = Math.abs(turn) > 1e-4 ? { x: out.neck.x, y: out.neck.y, turn } : { x: out.neck.x, y: out.neck.y };
   return withFace(out);
 }
 
+function ikVec(point: Point, z: number) {
+  return { x: point.x * POSE_W, y: point.y * POSE_H, z: z * POSE_W };
+}
+
 function ikLeg(hip: Point, knee: Point, ankle: Point, target: Point) {
-  const hipPx = toPx(hip);
-  const kneePx = toPx(knee);
-  const anklePx = toPx(ankle);
-  const targetPx = toPx(target);
-  const thigh = Math.max(1, Math.hypot(kneePx.x - hipPx.x, kneePx.y - hipPx.y));
-  const shin = Math.max(1, Math.hypot(anklePx.x - kneePx.x, anklePx.y - kneePx.y));
-  const dx = targetPx.x - hipPx.x;
-  const dy = targetPx.y - hipPx.y;
-  let reach = Math.hypot(dx, dy);
+  const hipPx = ikVec(hip, hip.z ?? 0);
+  const kneePx = ikVec(knee, knee.z ?? 0);
+  const anklePx = ikVec(ankle, ankle.z ?? 0);
+  const targetPx = ikVec(target, target.z ?? ankle.z ?? 0);
+  const sub = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => ({
+    x: a.x - b.x, y: a.y - b.y, z: a.z - b.z,
+  });
+  const dot = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => a.x * b.x + a.y * b.y + a.z * b.z;
+  const len = (a: { x: number; y: number; z: number }) => Math.hypot(a.x, a.y, a.z);
+  const thigh = Math.max(1, len(sub(kneePx, hipPx)));
+  const shin = Math.max(1, len(sub(anklePx, kneePx)));
+  let delta = sub(targetPx, hipPx);
+  let reach = len(delta);
   const max = thigh + shin - 0.5;
   const min = Math.abs(thigh - shin) + 0.5;
-  let tx = targetPx.x;
-  let ty = targetPx.y;
   if (reach > max && reach > 0) {
-    tx = hipPx.x + (dx / reach) * max;
-    ty = hipPx.y + (dy / reach) * max;
+    const fit = max / reach;
+    delta = { x: delta.x * fit, y: delta.y * fit, z: delta.z * fit };
     reach = max;
   } else if (reach < min) {
-    const scale = min / Math.max(reach, 0.001);
-    tx = hipPx.x + dx * scale;
-    ty = hipPx.y + dy * scale;
+    const fit = min / Math.max(reach, 0.001);
+    delta = { x: delta.x * fit, y: delta.y * fit, z: delta.z * fit };
     reach = min;
   }
-  const base = Math.atan2(ty - hipPx.y, tx - hipPx.x);
+  const axis = reach > 1e-6
+    ? { x: delta.x / reach, y: delta.y / reach, z: delta.z / reach }
+    : { x: 1, y: 0, z: 0 };
+  let pole = sub(kneePx, hipPx);
+  const poleAlong = dot(pole, axis);
+  pole = { x: pole.x - axis.x * poleAlong, y: pole.y - axis.y * poleAlong, z: pole.z - axis.z * poleAlong };
+  const poleLen = len(pole);
+  const fallback = { x: axis.y, y: -axis.x, z: 0 };
+  const fallbackLen = Math.hypot(fallback.x, fallback.y);
+  const poleDir = poleLen > 1e-4
+    ? { x: pole.x / poleLen, y: pole.y / poleLen, z: pole.z / poleLen }
+    : fallbackLen > 1e-4
+      ? { x: fallback.x / fallbackLen, y: fallback.y / fallbackLen, z: 0 }
+      : { x: 0, y: 1, z: 0 };
   const cosine = (thigh * thigh + reach * reach - shin * shin) / (2 * thigh * reach);
-  const bend = Math.acos(Math.min(1, Math.max(-1, cosine)));
-  const cross = (anklePx.x - hipPx.x) * (kneePx.y - hipPx.y) - (anklePx.y - hipPx.y) * (kneePx.x - hipPx.x);
-  const sign = Math.abs(cross) < 8 ? -1 : Math.sign(cross);
-  const angle = base + sign * bend;
-  return {
-    knee: {
-      x: (hipPx.x + Math.cos(angle) * thigh) / POSE_W,
-      y: (hipPx.y + Math.sin(angle) * thigh) / POSE_H,
-    },
-    ankle: { x: tx / POSE_W, y: ty / POSE_H },
+  const along = thigh * Math.min(1, Math.max(-1, cosine));
+  const height = Math.sqrt(Math.max(0, thigh * thigh - along * along));
+  const kneeOut = {
+    x: hipPx.x + axis.x * along + poleDir.x * height,
+    y: hipPx.y + axis.y * along + poleDir.y * height,
+    z: hipPx.z + axis.z * along + poleDir.z * height,
   };
+  const ankleOut = { x: hipPx.x + delta.x, y: hipPx.y + delta.y, z: hipPx.z + delta.z };
+  const toPoint = (value: { x: number; y: number; z: number }): Point => clampPoint({
+    x: value.x / POSE_W,
+    y: value.y / POSE_H,
+    z: value.z / POSE_W,
+  });
+  return { knee: toPoint(kneeOut), ankle: toPoint(ankleOut) };
 }
 
 function samePose(a: Pose, b: Pose) {
-  return bodyIds.every((id) => Math.abs(a[id].x - b[id].x) < 0.0008 && Math.abs(a[id].y - b[id].y) < 0.0008);
+  return bodyIds.every((id) => Math.abs((a[id]?.x ?? 0) - (b[id]?.x ?? 0)) < 0.0008 && Math.abs((a[id]?.y ?? 0) - (b[id]?.y ?? 0)) < 0.0008)
+    && Math.abs(waistTurn(a) - waistTurn(b)) < 0.01;
 }
 
 function keyIndexes(frames: Frame[]) {
@@ -959,6 +1049,8 @@ function readBody(value: unknown): Record<BodyId, Point> {
     pose[first] = kept(first) ?? along(pose.lWrist, pose[tip], 0.42);
     pose[second] = kept(second) ?? along(pose[first], pose[tip], 0.55);
   });
+  const savedTurn = raw.waist?.turn;
+  pose.waist = Number.isFinite(savedTurn) ? { x: 0, y: 0, turn: savedTurn } : { x: 0, y: 0 };
   return pose;
 }
 
@@ -1024,6 +1116,17 @@ export function subscribeMotions(listener: () => void) {
   };
 }
 
+export function clearPoseStore() {
+  localStorage.removeItem("pp-pose");
+  for (const listener of motionListeners) listener();
+}
+
+let ownPoseSave = false;
+
+export function isOwnPoseSave() {
+  return ownPoseSave;
+}
+
 export function saveMotion(motion: string, frames: Frame[]) {
   const store = migrate(readStore());
   store.byMotion[motion] = frames.map(({ pose, key, facing }) => ({
@@ -1032,7 +1135,12 @@ export function saveMotion(motion: string, frames: Frame[]) {
     ...(Math.abs(frameFacing({ facing })) > 0.05 ? { facing: frameFacing({ facing }) } : {}),
   }));
   localStorage.setItem("pp-pose", JSON.stringify({ plant: store.plant, byMotion: store.byMotion }));
-  for (const listener of motionListeners) listener();
+  ownPoseSave = true;
+  try {
+    for (const listener of motionListeners) listener();
+  } finally {
+    ownPoseSave = false;
+  }
 }
 
 export function adoptMotion(from: string, to: string) {

@@ -244,80 +244,6 @@ function alignFrames(frames: Rgba[]) {
   return { aligned, cellW, cellH };
 }
 
-function quantize(frames: Rgba[], colors: number) {
-  const samples: number[][] = [];
-  for (const frame of frames) {
-    for (let i = 0; i < frame.data.length; i += 16) {
-      if (frame.data[i + 3] < 128) continue;
-      samples.push([frame.data[i], frame.data[i + 1], frame.data[i + 2]]);
-      if (samples.length > 8000) break;
-    }
-  }
-  if (samples.length === 0) return;
-  let boxes = [samples];
-  while (boxes.length < colors) {
-    let best = 0;
-    let bestRange = -1;
-    let channel = 0;
-    boxes.forEach((box, index) => {
-      for (let c = 0; c < 3; c++) {
-        let min = 255;
-        let max = 0;
-        for (const pixel of box) {
-          min = Math.min(min, pixel[c]);
-          max = Math.max(max, pixel[c]);
-        }
-        if (max - min > bestRange) {
-          bestRange = max - min;
-          best = index;
-          channel = c;
-        }
-      }
-    });
-    if (bestRange < 2) break;
-    const box = boxes.splice(best, 1)[0];
-    box.sort((a, b) => a[channel] - b[channel]);
-    const mid = Math.floor(box.length / 2) || 1;
-    boxes.push(box.slice(0, mid), box.slice(mid));
-  }
-  const palette = boxes.map((box) => {
-    const acc = [0, 0, 0];
-    for (const pixel of box) {
-      acc[0] += pixel[0];
-      acc[1] += pixel[1];
-      acc[2] += pixel[2];
-    }
-    return acc.map((value) => Math.round(value / box.length));
-  });
-  const nearest = (r: number, g: number, b: number) => {
-    let best = palette[0];
-    let bestDist = Infinity;
-    for (const color of palette) {
-      const dr = r - color[0];
-      const dg = g - color[1];
-      const db = b - color[2];
-      const dist = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = color;
-      }
-    }
-    return best;
-  };
-  for (const frame of frames) {
-    for (let i = 0; i < frame.data.length; i += 4) {
-      if (frame.data[i + 3] < 16) {
-        frame.data[i + 3] = 0;
-        continue;
-      }
-      const color = nearest(frame.data[i], frame.data[i + 1], frame.data[i + 2]);
-      frame.data[i] = color[0];
-      frame.data[i + 1] = color[1];
-      frame.data[i + 2] = color[2];
-    }
-  }
-}
-
 function scoreFrames(frames: Rgba[], expected: number, residue: number) {
   const notes: string[] = [];
   let score = 100;
@@ -351,76 +277,6 @@ function scoreFrames(frames: Rgba[], expected: number, residue: number) {
     notes.push(`배경 잔여 ${residue}px`);
   }
   return { score: Math.max(0, Math.round(score)), notes };
-}
-
-function blackBackdrop(image: Rgba) {
-  const { data, width, height } = image;
-  const span = Math.max(4, Math.min(16, Math.floor(Math.min(width, height) / 12)));
-  const origins = [
-    [0, 0],
-    [width - span, 0],
-    [0, height - span],
-    [width - span, height - span],
-  ];
-  let sum = 0;
-  let count = 0;
-  for (const [ox, oy] of origins) {
-    for (let y = oy; y < oy + span; y++) {
-      for (let x = ox; x < ox + span; x++) {
-        const offset = idx(width, x, y);
-        sum += Math.max(data[offset], data[offset + 1], data[offset + 2]);
-        count += 1;
-      }
-    }
-  }
-  return sum / Math.max(1, count) < 12;
-}
-
-function paletteFrom(image: Rgba, limit: number) {
-  const counts = new Map<string, { color: number[]; count: number }>();
-  for (let i = 0; i < image.data.length; i += 4) {
-    if (image.data[i + 3] < 128) continue;
-    const color = [image.data[i], image.data[i + 1], image.data[i + 2]];
-    const key = color.join(",");
-    const current = counts.get(key);
-    if (current) current.count += 1;
-    else counts.set(key, { color, count: 1 });
-  }
-  return [...counts.values()]
-    .sort((a, b) => b.count - a.count)
-    .slice(0, limit)
-    .map((entry) => entry.color);
-}
-
-function remap(frames: Rgba[], palette: number[][]) {
-  const nearest = (r: number, g: number, b: number) => {
-    let best = palette[0];
-    let bestDist = Infinity;
-    for (const color of palette) {
-      const dr = r - color[0];
-      const dg = g - color[1];
-      const db = b - color[2];
-      const dist = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = color;
-      }
-    }
-    return best;
-  };
-  for (const frame of frames) {
-    for (let i = 0; i < frame.data.length; i += 4) {
-      if (frame.data[i + 3] < 16) {
-        frame.data[i + 3] = 0;
-        continue;
-      }
-      const color = nearest(frame.data[i], frame.data[i + 1], frame.data[i + 2]);
-      frame.data[i] = color[0];
-      frame.data[i + 1] = color[1];
-      frame.data[i + 2] = color[2];
-      frame.data[i + 3] = frame.data[i + 3] < 128 ? 0 : 255;
-    }
-  }
 }
 
 function cutAsShown(frames: Rgba[]) {
@@ -470,40 +326,9 @@ function cutAsShown(frames: Rgba[]) {
   return { aligned, cellW, cellH, spread };
 }
 
-function holdBackdrop(frames: Rgba[]) {
-  const masks = frames.map((frame) => {
-    const key = cornerKey(frame);
-    const black = blackBackdrop(frame);
-    const mask = new Uint8Array(frame.width * frame.height);
-    for (let pixel = 0; pixel < mask.length; pixel++) {
-      const offset = pixel * 4;
-      const dark = frame.data[offset] <= 18 && frame.data[offset + 1] <= 18 && frame.data[offset + 2] <= 18;
-      const { cb, cr } = ycbcr(frame.data[offset], frame.data[offset + 1], frame.data[offset + 2]);
-      const backdrop = black ? dark : Math.hypot(cb - key.cb, cr - key.cr) <= 18;
-      if (!backdrop) continue;
-      mask[pixel] = 1;
-      frame.data[offset + 3] = 0;
-    }
-    return mask;
-  });
-  return () => {
-    frames.forEach((frame, index) => {
-      const mask = masks[index];
-      for (let pixel = 0; pixel < mask.length; pixel++) {
-        if (mask[pixel]) frame.data[pixel * 4 + 3] = 255;
-      }
-    });
-  };
-}
-
-export async function finishFrames(inputs: Buffer[], paletteSource?: Buffer): Promise<PipelineResult> {
+export async function finishFrames(inputs: Buffer[]): Promise<PipelineResult> {
   const decoded = await Promise.all(inputs.map(decode));
   const { aligned, cellW, cellH, spread } = cutAsShown(decoded);
-  const restoreBackdrop = holdBackdrop(aligned);
-  const character = paletteSource ? paletteFrom(await decode(paletteSource), 16) : [];
-  if (character.length) remap(aligned, character);
-  else quantize(aligned, 16);
-  restoreBackdrop();
   const frames = await Promise.all(aligned.map(encode));
   const sheet = await sharp({
     create: { width: cellW * aligned.length, height: cellH, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
@@ -516,7 +341,7 @@ export async function finishFrames(inputs: Buffer[], paletteSource?: Buffer): Pr
     `영상 위치 그대로 ${cellW}×${cellH}`,
     `영상 안 발 높이 차이 ${spread}px`,
     "배경은 그대로 둡니다",
-    character.length ? `기준 캐릭터 색 ${character.length}개로 잠금` : "영상 색 16개로 잠금",
+    "영상 색 그대로",
   ];
   return {
     frames,
@@ -535,7 +360,6 @@ export async function processStrip(input: Buffer, expectedFrames: number): Promi
   const slices = [];
   for (let i = 0; i < bounds.length - 1; i++) slices.push(crop(image, bounds[i], bounds[i + 1]));
   const { aligned, cellW, cellH } = alignFrames(slices);
-  quantize(aligned, 16);
   const frames = await Promise.all(aligned.map(encode));
   const sheet = await sharp({
     create: { width: cellW * aligned.length, height: cellH, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },

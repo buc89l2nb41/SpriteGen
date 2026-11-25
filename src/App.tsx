@@ -13,7 +13,7 @@ import {
   type KlingQuality,
   type MethodId,
 } from "./methods";
-import { adoptMotion, motionTurns, subscribeMotions, type Frame } from "./pose";
+import { adoptMotion, clearPoseStore, motionTurns, subscribeMotions, type Frame } from "./pose";
 import { characterPrompt } from "./characterPrompt";
 import { motionPrompt } from "./motionPrompt";
 
@@ -267,9 +267,9 @@ function FinalPrompt(props: { value: string; edited: boolean; onChange: (value: 
 }
 
 export function App() {
-  const [description, setDescription] = useState(() => localStorage.getItem("pp-description") ?? "");
+  const [description, setDescription] = useState("");
   const [poseTick, setPoseTick] = useState(0);
-  const [action, setAction] = useState(() => localStorage.getItem("pp-action") ?? "");
+  const [action, setAction] = useState("");
   const [style, setStyle] = useState("pixel art");
   const [quality, setQuality] = useState<KlingQuality>(() => (localStorage.getItem("pp-kling-quality") === "pro" ? "pro" : "standard"));
   const [drawText, setDrawText] = useState("");
@@ -291,7 +291,7 @@ export function App() {
   });
   const [screen, setScreen] = useState<Screen>("character");
   const [promptEdit, setPromptEdit] = useState<string | null>(null);
-  const [setName, setSetName] = useState(() => localStorage.getItem("pp-name") ?? "");
+  const [setName, setSetName] = useState("");
   const [loop, setLoop] = useState(() => localStorage.getItem("pp-loop") === "1");
   const [puppetShots, setPuppetShots] = useState<PuppetShot[]>([]);
   const [puppetFrameError, setPuppetFrameError] = useState("");
@@ -318,24 +318,37 @@ export function App() {
   const [puppetSource, setPuppetSource] = useState<"stills" | "take">("stills");
   const result = sets[active] ?? null;
   const loadedPrompt = useRef<string | null>(null);
-  const seededName = useRef(localStorage.getItem("pp-name") !== null);
+  const draftRef = useRef({ name: "", action: "", description: "" });
+  draftRef.current = { name: setName, action, description };
 
   useEffect(() => {
     void (async () => {
       const response = await fetch("/api/status");
       const statusBody = await response.json();
       setStatus(statusBody);
-      if (!localStorage.getItem("pp-draft-kept") && !localStorage.getItem("pp-action") && statusBody.savedAction) {
-        setAction(statusBody.savedAction);
-        localStorage.setItem("pp-action", statusBody.savedAction);
-        localStorage.setItem("pp-draft-kept", "1");
-        if (statusBody.savedLoop) {
-          setLoop(true);
-          localStorage.setItem("pp-loop", "1");
-        }
+      const boot = typeof statusBody.boot === "string" ? statusBody.boot : "";
+      const previous = localStorage.getItem("pp-boot");
+      if (boot && previous === boot) {
+        setSetName((current) => current || localStorage.getItem("pp-name") || "");
+        setAction((current) => current || localStorage.getItem("pp-action") || "");
+        setDescription((current) => current || localStorage.getItem("pp-description") || "");
+      } else if (boot) {
+        localStorage.removeItem("pp-name");
+        localStorage.removeItem("pp-action");
+        localStorage.removeItem("pp-description");
+        localStorage.removeItem("pp-draft-kept");
+        clearPoseStore();
+        localStorage.setItem("pp-boot", boot);
+        const typed = draftRef.current;
+        if (typed.name) localStorage.setItem("pp-name", typed.name);
+        if (typed.action) localStorage.setItem("pp-action", typed.action);
+        if (typed.description) localStorage.setItem("pp-description", typed.description);
       }
       const from = localStorage.getItem("pp-set");
       if (from) adoptMotion(from, workMotion);
+      const picture = await fetch("/api/character");
+      const pictureBody = await picture.json() as { character?: string | null };
+      if (pictureBody.character) setCharacter(pictureBody.character);
     })();
     void loadHistory();
     void fetch("/api/models")
@@ -398,15 +411,6 @@ export function App() {
       });
       return changed ? next : current;
     });
-  }, [history]);
-
-  useEffect(() => {
-    if (seededName.current || !history.length) return;
-    const named = history.map((item) => promptName(item.prompt)).find(Boolean);
-    if (!named) return;
-    seededName.current = true;
-    setSetName(named);
-    localStorage.setItem("pp-name", named);
   }, [history]);
 
   useEffect(() => {
@@ -489,7 +493,6 @@ export function App() {
     const next = methodScreen(item.source);
     const named = promptName(item.prompt);
     if (named) {
-      seededName.current = true;
       setSetName(named);
       localStorage.setItem("pp-name", named);
     }
@@ -572,7 +575,6 @@ export function App() {
   const methodBlocked = !character || !status.fal || !sendPrompt.trim() || (selected?.kind === "motion" && sourceSeconds === 0);
 
   function rememberName(value: string) {
-    seededName.current = true;
     setSetName(value);
     localStorage.setItem("pp-name", value);
   }
@@ -824,7 +826,7 @@ export function App() {
                   <textarea
                     className="short"
                     value={drawText}
-                    placeholder="빨간 머리띠를 한 격투가, 흰 도복"
+                    placeholder="그리고 싶은 캐릭터를 입력해주세요"
                     onChange={(event) => setDrawText(event.target.value)}
                   />
                 </label>
@@ -897,6 +899,7 @@ export function App() {
                   <textarea
                     className="short"
                     value={action}
+                    placeholder="원하는 동작을 입력해주세요"
                     onChange={(event) => {
                       setAction(event.target.value);
                       localStorage.setItem("pp-action", event.target.value);
@@ -974,7 +977,7 @@ export function App() {
                             <textarea
                               className="short"
                               value={item.feedback ?? ""}
-                              placeholder="이 장만 고칠 점"
+                              placeholder="이 장에서 고치고 싶은 점을 입력해주세요"
                               onChange={(event) => {
                                 const feedback = event.target.value;
                                 setPuppetShots((existing) => existing.map((shot, shotIndex) => (
@@ -1075,7 +1078,7 @@ export function App() {
                   <span>한 줄 설명</span>
                   <textarea
                     value={description}
-                    placeholder="같은 캐릭터의 무늬입니다. 가슴의 호랑이, 등의 흰 용처럼 앞과 뒤와 옆을 같이 적습니다."
+                    placeholder="원하는 설명을 입력해주세요"
                     onChange={(event) => {
                       setDescription(event.target.value);
                       localStorage.setItem("pp-description", event.target.value);
@@ -1122,7 +1125,7 @@ export function App() {
                 <span>한 줄 설명</span>
                 <textarea
                   value={description}
-                  placeholder="같은 캐릭터의 무늬입니다. 가슴의 호랑이, 등의 흰 용처럼 앞과 뒤와 옆을 같이 적습니다."
+                  placeholder="원하는 설명을 입력해주세요"
                   onChange={(event) => {
                     setDescription(event.target.value);
                     localStorage.setItem("pp-description", event.target.value);
@@ -1156,6 +1159,7 @@ export function App() {
                   <textarea
                     className="short"
                     value={action}
+                    placeholder="원하는 동작을 입력해주세요"
                     onChange={(event) => {
                       setAction(event.target.value);
                       localStorage.setItem("pp-action", event.target.value);

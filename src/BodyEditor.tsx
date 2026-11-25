@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ACTOR_FRAMES, ACTOR_SECONDS } from "./clips";
+import { ACTOR_FRAMES } from "./clips";
 import { HumanMesh, type HumanMeshHandle } from "./HumanMesh";
 import {
   editFacing,
@@ -10,12 +10,13 @@ import {
   jointLabel,
   moveSelection,
   rotateSelectionAxis,
+  isOwnPoseSave,
   loadMotion,
   poseAt,
+  stand,
   resizeTimeline,
   saveMotion,
   subscribeMotions,
-  swapLimbs,
   takeCarry,
   unlockFrame,
   type BodyId,
@@ -24,7 +25,7 @@ import {
 } from "./pose";
 import { drawTurnedBones } from "./poseDraw";
 import { MomentDraft, PoseMoments } from "./PoseMoments";
-import { motionMoments, poseFromCoords, poseFromFeedback, promptReadsMotion, timelineFromMomentPoses, timelineFromPrompt } from "./posePrompt";
+import { fitAnalyzed, poseFromCoords, poseFromFeedback, promptReadsMotion, timelineFromPrompt } from "./posePrompt";
 
 function toolName(tool: "move" | "rotate") {
   return tool === "rotate" ? "회전" : "이동";
@@ -68,6 +69,10 @@ export function BodyEditor(props: {
   const [playing, setPlaying] = useState(false);
   const [poseText, setPoseText] = useState("");
   const [poseNote, setPoseNote] = useState("");
+  const [library, setLibrary] = useState<LibraryPose[]>([]);
+  const [libraryName, setLibraryName] = useState("");
+  const [libraryBusy, setLibraryBusy] = useState(false);
+  const [libraryNote, setLibraryNote] = useState("");
   const [moments, setMoments] = useState<MomentDraft[]>([]);
   const momentsRef = useRef(moments);
   momentsRef.current = moments;
@@ -119,12 +124,33 @@ export function BodyEditor(props: {
     return () => window.clearTimeout(timer);
   }, [frames]);
 
+  useEffect(() => {
+    let gone = false;
+    void fetch("/api/poses")
+      .then((response) => response.json())
+      .then((data: { items?: LibraryPose[] }) => {
+        if (!gone && Array.isArray(data.items)) setLibrary(data.items);
+      })
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, []);
+
   useEffect(() => subscribeMotions(() => {
     const next = loadMotion(motionRef.current);
     const json = JSON.stringify(next.frames);
+    if (isOwnPoseSave()) {
+      savedJson.current = json;
+      return;
+    }
     if (json === savedJson.current) return;
     savedJson.current = json;
     setFrames(next.frames);
+    setCurrent(0);
+    setPlaying(false);
+    undoRef.current = [];
+    setCanUndo(false);
   }), []);
 
   useEffect(() => {
@@ -253,27 +279,34 @@ export function BodyEditor(props: {
     if (!framePose || !text.trim()) return;
     setPlaying(false);
     if (promptReadsMotion(text)) {
-      try {
-        const labels = motionMoments(text);
-        setReviewPose(null);
-        setMoments(labels.map((label) => ({
-          label,
-          pose: null,
-          previous: null,
-          feedback: "",
-          adjust: "",
-          accepted: false,
-          error: "",
-          busy: false,
-        })));
-        setPoseNote("각 순간에서 OpenPose 만들기를 누르면 AI가 관절 좌표를 적고, 이 몸 길이에 맞춰 올립니다.");
-      } catch (caught) {
-        setPoseNote(caught instanceof Error ? caught.message : "동작을 나누지 못했습니다.");
+      const label = text.trim();
+      if (label.length > 80) {
+        setPoseNote("자세 설명은 80자 안으로 적어 주세요.");
+        return;
       }
+      const draft: MomentDraft = {
+        label,
+        pose: null,
+        previous: null,
+        feedback: "",
+        adjust: "",
+        accepted: false,
+        error: "",
+        busy: false,
+      };
+      momentsRef.current = [draft];
+      setMoments([draft]);
+      setEditing(null);
+      setReviewPose(null);
+      setPoseNote("자세를 만들고 있습니다.");
+      void makeMomentPose(0);
       return;
     }
     try {
       const result = timelineFromPrompt(framesRef.current, text);
+      setEditing(null);
+      setReviewPose(null);
+      setMoments([]);
       setFrames(result.frames);
       if (result.focus !== null) setCurrent(result.focus);
       setPoseNote(result.note);
@@ -288,19 +321,22 @@ export function BodyEditor(props: {
     if (editingRef.current === index) setEditing(null);
     patchMoment(index, { busy: true, error: "" });
     try {
+      const rest = framesRef.current[Math.min(currentRef.current, framesRef.current.length - 1)]?.pose;
+      const example = rest ? fitAnalyzed(stand(), false, rest) : undefined;
       const response = await fetch("/api/pose-coords", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ moment: moment.label }),
+        body: JSON.stringify({ moment: moment.label, body: example }),
       });
       const data = await response.json() as { joints?: unknown; error?: string };
       if (!response.ok || !data.joints) throw new Error(data.error || "관절 좌표를 받지 못했습니다.");
-      const read = poseFromCoords(data.joints, /떠|점프/.test(moment.label));
+      const read = poseFromCoords(data.joints, /떠|점프/.test(moment.label), rest);
       setPlaying(false);
-      setReviewPose(read.pose);
+      setEditing(null);
+      setReviewPose(null);
       patchMoment(index, { pose: read.pose, previous: moment.pose, adjust: read.adjust, accepted: false, busy: false, error: "" });
-      setPoseNote("이 OpenPose를 몸에 올렸습니다. 아래 3D 몸이 적용 결과입니다. 칸에 넣으려면 고른 자세로 칸 채우기를 누르세요.");
-      window.requestAnimationFrame(() => scrollStageTo(".human-mesh"));
+      setPoseNote("");
+      window.requestAnimationFrame(() => scrollStageTo(".pose-preview"));
     } catch (caught) {
       patchMoment(index, { busy: false, error: caught instanceof Error ? caught.message : "관절 좌표를 받지 못했습니다." });
     }
@@ -317,16 +353,17 @@ export function BodyEditor(props: {
       const response = await fetch("/api/pose-coords", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ moment: moment.label, feedback: text, joints: current }),
+        body: JSON.stringify({ moment: moment.label, feedback: text, joints: current, body: current }),
       });
       const data = await response.json() as { joints?: unknown; error?: string };
       if (!response.ok || !data.joints) throw new Error(data.error || "고친 관절 좌표를 받지 못했습니다.");
       const read = poseFromFeedback(data.joints, current);
       setPlaying(false);
-      setReviewPose(read.pose);
+      setEditing(null);
+      setReviewPose(null);
       patchMoment(index, { pose: read.pose, previous: current, feedback: "", adjust: read.adjust, accepted: false, busy: false, error: "" });
-      setPoseNote(`"${text}" 피드백을 반영해 몸에 올렸습니다. 마음에 들지 않으면 되돌리기를 누르세요.`);
-      window.requestAnimationFrame(() => scrollStageTo(".human-mesh"));
+      setPoseNote("");
+      window.requestAnimationFrame(() => scrollStageTo(".pose-preview"));
     } catch (caught) {
       patchMoment(index, { busy: false, error: caught instanceof Error ? caught.message : "고친 관절 좌표를 받지 못했습니다." });
     }
@@ -335,74 +372,84 @@ export function BodyEditor(props: {
   function undoMoment(index: number) {
     const moment = momentsRef.current[index];
     if (!moment?.previous || moment.busy) return;
-    if (editingRef.current === index) setEditing(null);
-    setReviewPose(moment.previous);
-    patchMoment(index, { pose: moment.previous, previous: moment.pose, adjust: "이전 자세로 되돌렸습니다. 한 번 더 누르면 다시 바뀐 자세로 갑니다.", accepted: false });
+    setEditing(null);
+    setReviewPose(null);
+    patchMoment(index, { pose: moment.previous, previous: moment.pose, adjust: "", accepted: false, busy: false, error: "" });
     setPoseNote("이전 자세로 되돌렸습니다.");
-  }
-
-  function previewMoment(index: number) {
-    const pose = momentsRef.current[index]?.pose;
-    if (!pose) return;
-    if (editingRef.current !== null) setEditing(null);
-    setPlaying(false);
-    setReviewPose(pose);
-    window.requestAnimationFrame(() => scrollStageTo(".human-mesh"));
-  }
-
-  function acceptMoment(index: number) {
-    patchMoment(index, { accepted: true });
-    setPoseNote("확정한 자세가 모이면 칸에 넣습니다.");
   }
 
   function retryMoment(index: number) {
     if (editingRef.current === index) setEditing(null);
     setReviewPose(null);
     patchMoment(index, { pose: null, previous: null, feedback: "", adjust: "", accepted: false, error: "" });
-    setPoseNote("이 순간의 OpenPose를 지웠습니다. 다시 만들 수 있습니다.");
+    setPoseNote("만든 자세를 지웠습니다. 다시 만들 수 있습니다.");
   }
 
-  function editPoints(index: number) {
-    if (editingRef.current === index) {
-      const pose = momentsRef.current[index]?.pose;
-      setEditing(null);
-      setReviewPose(pose ?? null);
-      setPoseNote("고친 점 위치를 이 순간에 남겨 두었습니다. 칸에 넣으려면 고른 자세로 칸 채우기를 누르세요.");
-      return;
+  async function saveLibraryPose() {
+    const index = Math.min(currentRef.current, framesRef.current.length - 1);
+    const chosen = framesRef.current[index];
+    if (!chosen || libraryBusy) return;
+    setLibraryBusy(true);
+    setLibraryNote("");
+    try {
+      const response = await fetch("/api/poses", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: libraryName, facing: frameFacing(chosen), pose: chosen.pose }),
+      });
+      const data = await response.json() as { item?: LibraryPose; error?: string };
+      if (!response.ok || !data.item) throw new Error(data.error || "자세를 저장하지 못했습니다.");
+      setLibrary((items) => [data.item as LibraryPose, ...items.filter((item) => item.id !== data.item?.id)]);
+      setLibraryName("");
+      setLibraryNote(`${data.item.name} 저장했습니다.`);
+    } catch (caught) {
+      setLibraryNote(caught instanceof Error ? caught.message : "자세를 저장하지 못했습니다.");
+    } finally {
+      setLibraryBusy(false);
     }
-    const moment = momentsRef.current[index];
-    if (!moment?.pose) return;
+  }
+
+  function useLibraryPose(item: LibraryPose) {
+    const index = Math.min(currentRef.current, framesRef.current.length - 1);
+    const existing = framesRef.current;
+    if (!existing[index]) return;
     setPlaying(false);
-    setReviewPose(null);
-    setEditing(index);
-    setPoseNote(`${moment.label}의 점을 이동과 회전으로 고칩니다.`);
-    window.requestAnimationFrame(() => scrollStageTo(".human-mesh"));
+    undoRef.current.push({ kind: "frames", frames: structuredClone(existing) });
+    if (undoRef.current.length > 50) undoRef.current.shift();
+    setCanUndo(true);
+    setFrames(editFacing(editFrame(existing, index, item.pose), index, item.facing));
+    setLibraryNote(`${item.name} · 고른 칸에 넣었습니다.`);
   }
 
-  function applyMoments() {
-    const cards = momentsRef.current;
-    const poses = cards.map((moment) => moment.pose).filter((pose): pose is Pose => Boolean(pose));
-    if (cards.length === 0 || poses.length !== cards.length || cards.some((moment) => moment.busy)) {
-      setPoseNote("각 순간에 OpenPose가 있어야 칸을 채울 수 있습니다.");
+  async function removeLibraryPose(id: string) {
+    const response = await fetch(`/api/poses?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!response.ok) {
+      setLibraryNote("저장된 자세를 지우지 못했습니다.");
       return;
     }
-    const result = timelineFromMomentPoses(framesRef.current, poses);
+    setLibrary((items) => items.filter((item) => item.id !== id));
+    setLibraryNote("");
+  }
+
+  function applyDraft() {
+    const pose = momentsRef.current[0]?.pose;
+    if (!pose || momentsRef.current[0]?.busy) {
+      setPoseNote("자세가 만들어진 뒤에 고른 칸에 넣을 수 있습니다.");
+      return;
+    }
+    const index = Math.min(currentRef.current, framesRef.current.length - 1);
+    const existing = framesRef.current;
+    undoRef.current.push({ kind: "frames", frames: structuredClone(existing) });
+    if (undoRef.current.length > 50) undoRef.current.shift();
+    setCanUndo(true);
     setEditing(null);
     setReviewPose(null);
-    setFrames(result.frames);
-    if (result.focus !== null) setCurrent(result.focus);
-    setPoseNote(result.note);
-    window.requestAnimationFrame(() => {
-      document.querySelector(".human-mesh")?.scrollIntoView({ block: "center", inline: "nearest" });
-    });
+    setFrames(editFrame(existing, index, pose));
+    setPoseNote("고른 칸에 이 자세를 넣었습니다.");
   }
 
   return (
     <div className="body-editor">
-      <div className="body-editor-head">
-        <p className="meta">관절</p>
-        <p className="plain">{`이동을 누르면 고른 관절에 축 화살표가 나옵니다. 빨간 화살표는 가로, 초록 화살표는 위, 파란 화살표는 앞뒤이고, 화살표를 끌면 그 축으로만 점이 움직입니다. 점을 직접 끌면 보는 면을 따라 움직입니다. 회전을 누르면 축 고리가 나오고, 고리를 끌면 그 축으로만 아래 관절이 돕니다. 발밑 원을 끌거나 영상 각도 옆의 방향에 각도를 적으면 그 칸의 몸이 돕니다. 옆모습이 0도, 후면이 90도이고, 가운데 보간 칸은 그 각도를 잇습니다. 빈 곳을 끌면 보는 각도가 바뀌고, 영상 각도로 옆을 되돌립니다. 영상 만들기는 그 몸을 옆 카메라로 ${ACTOR_SECONDS}초 찍습니다.`}</p>
-      </div>
       <div className="pose-prompt">
         <label>
           <span>자세 프롬프트</span>
@@ -410,7 +457,7 @@ export function BodyEditor(props: {
             <textarea
               className="short"
               value={poseText}
-              placeholder="승룡권 쓰는 모션"
+              placeholder="원하는 자세를 입력해주세요"
               onChange={(event) => setPoseText(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey) {
@@ -424,19 +471,16 @@ export function BodyEditor(props: {
         </label>
       </div>
       {poseNote && <p className="plain">{poseNote}</p>}
-      {moments.length > 0 && (
+      {moments[0] && (
         <PoseMoments
-          moments={moments}
-          onMake={(index) => void makeMomentPose(index)}
-          onPreview={previewMoment}
-          onAccept={acceptMoment}
-          onRetry={retryMoment}
-          onEditPoints={editPoints}
-          onFeedbackText={(index, text) => patchMoment(index, { feedback: text })}
-          onFeedback={(index) => void sendFeedback(index)}
-          onUndo={undoMoment}
-          editingIndex={editingMoment}
-          onApply={applyMoments}
+          moment={moments[0]}
+          facing={frameFacing(frame)}
+          onMake={() => void makeMomentPose(0)}
+          onApply={applyDraft}
+          onClear={() => retryMoment(0)}
+          onFeedbackText={(text) => patchMoment(0, { feedback: text })}
+          onFeedback={() => void sendFeedback(0)}
+          onUndo={() => undoMoment(0)}
           onCancel={() => {
             setEditing(null);
             setMoments([]);
@@ -444,11 +488,6 @@ export function BodyEditor(props: {
           }}
         />
       )}
-      <p className="meta">
-        {editingMoment !== null
-          ? "점을 끌어 이 순간의 관절만 고칩니다. 위의 그림은 바뀌지 않습니다."
-          : "점은 몸보다 앞에 크게 보입니다. 몸 안쪽 관절도 끌 수 있습니다. 손은 불투명하고 손가락은 색 막대로 이어집니다. 마디는 작은 점이고, 다른 관절보다 앞에 그려집니다. 마디를 끌면 그 아래가 같이 접힙니다. 점 색으로 관절을 구분합니다. 어깨, 팔꿈치, 손목, 골반, 무릎, 발목이 서로 다르고, 엄지, 검지, 중지, 약지, 소지도 서로 다릅니다. 같은 손가락은 양쪽이 같은 색입니다. 고른 점은 흰색입니다. 이동의 빨간 화살표는 가로, 초록 화살표는 위, 파란 화살표는 앞뒤입니다. 회전의 빨간 고리는 가로, 초록 고리는 위, 파란 고리는 앞뒤, 흰 고리는 보는 방향입니다. 발밑 원을 끌면 몸이 돌고, 보간 칸은 그 각도를 잇습니다. Shift로 여러 점을 고릅니다."}
-      </p>
       <div className="actions">
         <button type="button" className={tool === "move" ? "active" : ""} onClick={() => setTool("move")}>이동</button>
         <button type="button" className={tool === "rotate" ? "active" : ""} onClick={() => setTool("rotate")}>회전</button>
@@ -479,10 +518,6 @@ export function BodyEditor(props: {
             className={index === current && !playing ? "active" : ""}
             onClick={() => {
               setPlaying(false);
-              if (editingRef.current !== null) {
-                setEditing(null);
-                setReviewPose(null);
-              }
               setCurrent(index);
             }}
           >
@@ -491,9 +526,45 @@ export function BodyEditor(props: {
           </button>
         ))}
       </div>
+      <div className="pose-library">
+        <p className="meta">저장된 자세</p>
+        <div className="pose-library-row">
+          <input
+            value={libraryName}
+            placeholder="이름, 비우면 자세 1"
+            maxLength={40}
+            onChange={(event) => setLibraryName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void saveLibraryPose();
+              }
+            }}
+          />
+          <button type="button" disabled={libraryBusy} onClick={() => void saveLibraryPose()}>
+            {libraryBusy ? "저장 중" : "이 프레임 저장"}
+          </button>
+        </div>
+        {libraryNote && <p className="plain">{libraryNote}</p>}
+        {library.length === 0 ? (
+          <p className="plain">저장된 자세가 없습니다.</p>
+        ) : (
+          <div className="pose-library-list">
+            {library.map((item) => (
+              <div key={item.id} className="pose-library-item">
+                <button type="button" onClick={() => useLibraryPose(item)}>
+                  <PoseThumb pose={item.pose} facing={item.facing} />
+                  <span>{item.name}{Math.abs(item.facing) > 0.5 ? ` ${Math.round(item.facing)}°` : ""}</span>
+                </button>
+                <button type="button" onClick={() => void removeLibraryPose(item.id)}>삭제</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
       <p className="plain">
         {editingMoment !== null && moments[editingMoment]
-          ? `점 위치 고치는 중 · ${moments[editingMoment].label} · ${toolName(tool)} · 선택 ${chosenLabel(selection)}`
+          ? `만든 자세 · ${toolName(tool)} · 선택 ${chosenLabel(selection)} · ${frame ? frameLabel(current, frames.length, frame.key) : ""}`
           : `${toolName(tool)} · 선택 ${chosenLabel(selection)} · ${frame ? frameLabel(current, frames.length, frame.key) : ""} · Shift로 점을 더 고릅니다`}
       </p>
       <div className="actions">
@@ -521,18 +592,19 @@ export function BodyEditor(props: {
           }}
         />
       </label>
-      <div className="actions">
-        <button type="button" onClick={() => setFrames((existing) => editFrame(existing, current, swapLimbs(existing[current].pose)))}>팔다리 바꾸기</button>
-        {current > 0 && current < frames.length - 1 && (
+      {current > 0 && current < frames.length - 1 && (
+        <div className="actions">
           <span className="frame-key">
             <button type="button" className={frame.key ? "" : "active"} onClick={() => setMiddleKey(false)}>보간</button>
             <button type="button" className={frame.key ? "active" : ""} onClick={() => setMiddleKey(true)}>수정</button>
           </span>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
+
+type LibraryPose = { id: string; name: string; at: number; facing: number; pose: Pose };
 
 function PoseThumb({ pose, facing }: { pose: Pose; facing: number }) {
   const ref = useRef<HTMLCanvasElement>(null);

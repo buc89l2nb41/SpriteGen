@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { fingerJointIds, stand, type BodyId, type Pose, type Point } from "./pose";
+import { fingerJointIds, stand, undoWaistTurn, waistTurn, type BodyId, type Pose, type Point } from "./pose";
 
 type RigBone = { name: string; parent: number; head: number[]; tail: number[] };
 type Rig = { height: number; bones: RigBone[]; bind: number[]; weight: number[] };
@@ -9,7 +9,7 @@ const Z_AXIS = new THREE.Vector3(0, 0, 1);
 const ONE = new THREE.Vector3(1, 1, 1);
 const GROUND = 0.9;
 const WRIST_MAX = 1.05;
-const ANKLE_MAX = 1.05;
+const ANKLE_MAX = Math.PI / 2;
 const SPINE_MAX = 1.2;
 const NECK_MAX = 1.2;
 const FINGER_MAX = 1.5;
@@ -111,14 +111,42 @@ export function createSkinner(rig: Rig, restPositions: Float32Array) {
     });
   }
 
+  const spineSet = new Set<number>();
+  const spineRoot = names.get("spine05");
+  if (spineRoot !== undefined) {
+    const visitSpine = (index: number) => {
+      spineSet.add(index);
+      for (const child of children[index]) visitSpine(child);
+    };
+    visitSpine(spineRoot);
+  }
+  const waistRaise = spineRoot === undefined ? 0 : (bones[names.get("spine03") ?? spineRoot].head[1] - bones[spineRoot].head[1]);
   const root = names.get("root") ?? 0;
   const rootPosition = new THREE.Vector3().setFromMatrixPosition(restWorld[root]);
   const rootRotation = new THREE.Quaternion();
   restWorld[root].decompose(new THREE.Vector3(), rootRotation, new THREE.Vector3());
   const baseYaw = Math.PI / 2;
   const yaw = new THREE.Quaternion();
+  const spin = new THREE.Quaternion();
+  const spinPivot = new THREE.Vector3();
+  const spinPos = new THREE.Vector3();
+  const spinRot = new THREE.Quaternion();
+  const spinScale = new THREE.Vector3();
   const scale = rig.height / 0.75;
   const origin = stand();
+
+  function isUntouched(pose: Pose) {
+    if (Math.abs(waistTurn(pose)) > 0.01) return false;
+    for (const id of Object.keys(origin) as (keyof Pose)[]) {
+      if (id === "waist" || id.endsWith("Eye") || id.endsWith("Ear")) continue;
+      const current = pose[id];
+      const rested = origin[id];
+      if (!current || !rested) return false;
+      if (Math.abs(current.x - rested.x) > 0.0015 || Math.abs(current.y - rested.y) > 0.0015) return false;
+      if (Math.abs((current.z ?? 0) - (rested.z ?? 0)) > 0.0015) return false;
+    }
+    return true;
+  }
 
   function place(point: Point) {
     return new THREE.Vector3((point.x - 0.5) * scale, (GROUND - point.y) * scale, (point.z ?? 0) * scale);
@@ -187,6 +215,49 @@ export function createSkinner(rig: Rig, restPositions: Float32Array) {
     aim(`lowerleg01.${side}`, knee, segment(pose, map.knee, map.ankle), override);
   }
 
+  // Elbow-point direction in each bone's local frame. The bind pose leaves this
+  // pointing forward, so a hanging arm looks hyperextended until it is rolled
+  // onto the pose elbow.
+  const lowerBulge = new THREE.Vector3(0.448, 0, -0.171).normalize();
+  const upperBulge = new THREE.Vector3(-0.488, 0, 0.696).normalize();
+  const backPole = new THREE.Vector3(-1, 0, 0);
+
+  function armPole(pose: Pose, side: "R" | "L") {
+    const map = chains[side];
+    const shoulder = place(pose[map.shoulder]);
+    const elbow = place(pose[map.elbow]);
+    const span = place(pose[map.wrist]).sub(shoulder.clone());
+    if (span.lengthSq() < 1e-6) return backPole;
+    const offset = elbow.sub(shoulder);
+    const pole = offset.sub(span.multiplyScalar(offset.dot(span) / span.lengthSq()));
+    if (pole.lengthSq() < 1e-4) return backPole;
+    return pole;
+  }
+
+  function twistToward(name: string, localBulge: THREE.Vector3, target: THREE.Vector3, override: Set<number>) {
+    const index = names.get(name);
+    if (index === undefined) return;
+    const current = posed[index];
+    const position = new THREE.Vector3();
+    const rotation = new THREE.Quaternion();
+    current.decompose(position, rotation, new THREE.Vector3());
+    const axis = new THREE.Vector3(current.elements[4], current.elements[5], current.elements[6]);
+    if (axis.lengthSq() < 1e-8) return;
+    axis.normalize();
+    const from = localBulge.clone().applyQuaternion(rotation);
+    from.sub(axis.clone().multiplyScalar(from.dot(axis)));
+    const to = target.clone();
+    to.sub(axis.clone().multiplyScalar(to.dot(axis)));
+    if (from.lengthSq() < 1e-8 || to.lengthSq() < 1e-8) return;
+    from.normalize();
+    to.normalize();
+    const angle = Math.atan2(from.clone().cross(to).dot(axis), from.dot(to));
+    if (Math.abs(angle) < 1e-3) return;
+    rotation.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, angle));
+    current.compose(position, rotation, ONE);
+    override.add(index);
+  }
+
   function poseEnd(side: "R" | "L", pose: Pose, override: Set<number>) {
     const map = chains[side];
     const wrist = new THREE.Vector3().setFromMatrixPosition(posed[names.get(`wrist.${side}`) ?? 0]);
@@ -213,12 +284,15 @@ export function createSkinner(rig: Rig, restPositions: Float32Array) {
     ["lHip", "upperleg01.L"],
     ["lKnee", "lowerleg01.L"],
     ["lAnkle", "foot.L"],
+    ["waist", "spine05"],
   ];
   const markers = new Map<BodyId, THREE.Vector3>();
   let lift = 0;
 
-  function apply(pose: Pose, output: Float32Array, facing = 0) {
-    yaw.setFromAxisAngle(UP, baseYaw + facing * Math.PI / 180);
+  function apply(authored: Pose, output: Float32Array, facing = 0) {
+    const turn = waistTurn(authored);
+    const pose = Math.abs(turn) < 1e-4 ? authored : undoWaistTurn(authored);
+    yaw.setFromAxisAngle(UP, baseYaw);
     const shift = delta(pose, "rHip").add(delta(pose, "lHip")).multiplyScalar(0.5);
     const turned = yaw.clone().multiply(rootRotation);
     const rootMatrix = new THREE.Matrix4().compose(rootPosition.clone().add(shift), turned, ONE);
@@ -265,21 +339,32 @@ export function createSkinner(rig: Rig, restPositions: Float32Array) {
         }
       }
     };
-    const spineAngle = clampAngle(signedBend(torsoVector(origin), torsoVector(pose)), SPINE_MAX);
-    const neckAngle = clampAngle(
+    const untouched = isUntouched(pose);
+    const spineAngle = untouched ? 0 : clampAngle(signedBend(torsoVector(origin), torsoVector(pose)), SPINE_MAX);
+    const neckAngle = untouched ? 0 : clampAngle(
       signedBend(segment(origin, "neck", "nose"), segment(pose, "neck", "nose")) - spineAngle,
       NECK_MAX,
     );
-    bendChain(["spine05", "spine04", "spine03", "spine02", "spine01"], spineAngle);
-    poseUpper("R", pose, override);
-    poseUpper("L", pose, override);
-    relocalize(root);
-    poseLower("R", pose, override);
-    poseLower("L", pose, override);
-    relocalize(root);
-    const rightEnd = poseEnd("R", pose, override);
-    const leftEnd = poseEnd("L", pose, override);
-    relocalize(root);
+    let rightEnd = { curl: 0, toe: 0 };
+    let leftEnd = { curl: 0, toe: 0 };
+    if (!untouched) {
+      bendChain(["spine05", "spine04", "spine03", "spine02", "spine01"], spineAngle);
+      poseUpper("R", pose, override);
+      poseUpper("L", pose, override);
+      relocalize(root);
+      poseLower("R", pose, override);
+      poseLower("L", pose, override);
+      relocalize(root);
+      for (const side of ["R", "L"] as const) {
+        const pole = armPole(pose, side);
+        twistToward(`upperarm01.${side}`, upperBulge, pole, override);
+        twistToward(`lowerarm01.${side}`, lowerBulge, pole, override);
+      }
+      relocalize(root);
+      rightEnd = poseEnd("R", pose, override);
+      leftEnd = poseEnd("L", pose, override);
+      relocalize(root);
+    }
     const fingerLocals = (side: "R" | "L", index: number) => {
       const map = chains[side];
       const joints = [map.wrist, ...fingerJointIds(side === "R" ? "r" : "l", index)] as BodyId[];
@@ -302,6 +387,35 @@ export function createSkinner(rig: Rig, restPositions: Float32Array) {
     bendDigits(toeChains.L, leftEnd.toe);
     bendChain(["neck01", "neck02", "neck03"], neckAngle);
     relocalize(root);
+    if (Math.abs(turn) > 1e-4 && spineRoot !== undefined) {
+      spin.setFromAxisAngle(UP, turn);
+      spinPivot.setFromMatrixPosition(posed[spineRoot]);
+      for (const index of spineSet) {
+        posed[index].decompose(spinPos, spinRot, spinScale);
+        spinPos.sub(spinPivot).applyQuaternion(spin).add(spinPivot);
+        spinRot.premultiply(spin);
+        posed[index].compose(spinPos, spinRot, spinScale);
+      }
+    }
+    if (Math.abs(facing) > 0.05) {
+      spin.setFromAxisAngle(UP, facing * Math.PI / 180);
+      const rightHip = names.get("upperleg01.R");
+      const leftHip = names.get("upperleg01.L");
+      if (rightHip === undefined || leftHip === undefined) spinPivot.set(rootPosition.x, 0, rootPosition.z);
+      else {
+        spinPos.setFromMatrixPosition(posed[rightHip]);
+        const rightX = spinPos.x;
+        const rightZ = spinPos.z;
+        spinPos.setFromMatrixPosition(posed[leftHip]);
+        spinPivot.set((rightX + spinPos.x) / 2, 0, (rightZ + spinPos.z) / 2);
+      }
+      for (let index = 0; index < count; index += 1) {
+        posed[index].decompose(spinPos, spinRot, spinScale);
+        spinPos.sub(spinPivot).applyQuaternion(spin).add(spinPivot);
+        spinRot.premultiply(spin);
+        posed[index].compose(spinPos, spinRot, spinScale);
+      }
+    }
     for (let index = 0; index < count; index += 1) skin[index].multiplyMatrices(posed[index], invBind[index]);
     const vertex = new THREE.Vector3();
     const posedVertex = new THREE.Vector3();
@@ -335,6 +449,7 @@ export function createSkinner(rig: Rig, restPositions: Float32Array) {
       const position = markers.get(id) ?? new THREE.Vector3();
       position.setFromMatrixPosition(posed[index]);
       position.y += lift;
+      if (id === "waist") position.y += waistRaise;
       markers.set(id, position);
     }
     for (const [id, index, tail] of fingerMarkers) {

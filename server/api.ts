@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -8,6 +9,7 @@ import { generateFalClip, generateMotion, generatePuppet, readFalKey, resumeOpen
 import type { PipelineResult } from "./pipeline";
 import { pngFile, saveCharacter } from "./characters";
 import { listHistory, resolveGenFile } from "./history";
+import { deletePose, listPoses, savePose } from "./poseLibrary";
 import { clearLive, readLive, setLive } from "./live";
 import {
   buildMatteOptions,
@@ -28,6 +30,7 @@ import {
 } from "./spriteVideo";
 
 const envPath = path.resolve(process.cwd(), ".env");
+const bootId = randomUUID();
 let modelCache: { key: string; at: number; models: { id: string; label: string }[] } | null = null;
 
 function send(res: ServerResponse, status: number, body: unknown) {
@@ -80,6 +83,27 @@ export function apiPlugin(): Plugin {
             send(res, 200, { items: listHistory() });
             return;
           }
+          if (req.method === "GET" && url.pathname === "/api/poses") {
+            send(res, 200, { items: listPoses() });
+            return;
+          }
+          if (req.method === "POST" && url.pathname === "/api/poses") {
+            const payload = JSON.parse((await readJson(req)) || "{}") as { name?: unknown; facing?: unknown; pose?: unknown };
+            try {
+              send(res, 200, { item: savePose(payload) });
+            } catch {
+              send(res, 400, { error: "자세를 저장하지 못했습니다." });
+            }
+            return;
+          }
+          if (req.method === "DELETE" && url.pathname === "/api/poses") {
+            if (!deletePose(url.searchParams.get("id") ?? "")) {
+              send(res, 404, { error: "저장된 자세를 찾지 못했습니다." });
+              return;
+            }
+            send(res, 200, { deleted: true });
+            return;
+          }
           if (req.method === "GET" && url.pathname === "/api/file") {
             const file = resolveGenFile(url.searchParams.get("folder") ?? "", url.searchParams.get("name") ?? "");
             if (!file) {
@@ -112,7 +136,7 @@ export function apiPlugin(): Plugin {
               takeExtendedFrom: take.extendedFrom,
               bodySeconds: workingSeconds("performance"),
               puppetSeconds: workingSeconds("puppet"),
-              ...savedDraft(),
+              boot: bootId,
             });
             return;
           }
@@ -434,7 +458,7 @@ export function apiPlugin(): Plugin {
             return;
           }
           if (req.method === "POST" && url.pathname === "/api/pose-coords") {
-            const payload = JSON.parse((await readJson(req)) || "{}") as { moment?: string; feedback?: string; joints?: unknown };
+            const payload = JSON.parse((await readJson(req)) || "{}") as { moment?: string; feedback?: string; joints?: unknown; body?: unknown };
             const moment = payload.moment?.trim() ?? "";
             if (!moment || moment.length > 80) {
               send(res, 400, { error: "자세 설명을 80자 안으로 적어 주세요." });
@@ -446,6 +470,7 @@ export function apiPlugin(): Plugin {
               return;
             }
             const current = feedbackText ? readPoseJoints(payload.joints) : null;
+            const body = readPoseJoints(payload.body);
             if (feedbackText && !current) {
               send(res, 400, { error: "고칠 자세의 관절 좌표가 없습니다." });
               return;
@@ -458,6 +483,7 @@ export function apiPlugin(): Plugin {
             const generated = await generatePoseCoords({
               apiKey,
               moment,
+              body: body ?? undefined,
               feedback: current ? { text: feedbackText, joints: current } : undefined,
             });
             send(res, 200, { ok: true, joints: generated.joints });
@@ -471,21 +497,6 @@ export function apiPlugin(): Plugin {
       });
     },
   };
-}
-
-function savedDraft() {
-  const file = path.resolve(process.cwd(), ".gen", "sets.json");
-  const empty = { savedAction: "", savedLoop: false };
-  if (!existsSync(file)) return empty;
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as { action?: string; loop?: boolean; at?: number }[];
-    if (!Array.isArray(parsed) || !parsed.length) return empty;
-    const latest = [...parsed].sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0];
-    const action = typeof latest?.action === "string" ? latest.action.replace(/\s+/g, " ").trim() : "";
-    return { savedAction: action.slice(0, 80), savedLoop: latest?.loop === true };
-  } catch {
-    return empty;
-  }
 }
 
 function clampFrames(value: number | undefined) {

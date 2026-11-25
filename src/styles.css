@@ -212,6 +212,8 @@ textarea.final-prompt-text {
 .pose-moment { display: grid; gap: 8px; padding: 10px; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 8px; }
 .pose-moment.editing { border-color: #ff002e; }
 .pose-moment .meta, .pose-moment .plain, .pose-moments > .plain { margin: 0; }
+.pose-preview { height: 420px; }
+.pose-preview .human-mesh { height: 100%; }
 .pose-moment-pics { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
 .pose-moment-pics figure { margin: 0; display: grid; gap: 6px; width: min(280px, 100%); }
 .pose-moment-pics img { width: 100%; height: 360px; object-fit: contain; background: #111; border-radius: 4px; }
@@ -479,6 +481,42 @@ canvas.body-canvas {
 
 .pose-frames button.active { border-color: #ff002e; color: white; }
 .pose-frames canvas { width: 72px; height: 96px; background: #161616; border-radius: 4px; }
+
+.pose-library { display: grid; gap: 8px; }
+.pose-library .meta, .pose-library .plain { margin: 0; }
+.pose-library-row { display: flex; gap: 8px; align-items: center; }
+.pose-library-row input { flex: 1; width: auto; min-width: 0; }
+.pose-library-row button, .pose-library-item > button:last-child {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.pose-library-row button:disabled { opacity: 0.38; cursor: default; }
+.pose-library-list {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  width: 100%;
+  min-width: 0;
+}
+.pose-library-item { display: grid; gap: 4px; justify-items: center; flex: 0 0 auto; }
+.pose-library-item > button:first-child {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  padding: 4px;
+  cursor: pointer;
+  color: #a3a29d;
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+}
+.pose-library-item canvas { width: 72px; height: 96px; background: #161616; border-radius: 4px; }
+.pose-library-item > button:last-child { padding: 4px 10px; font-size: 12px; }
 
 @media (max-width: 760px) {
   .app { height: auto; min-height: 100vh; overflow: visible; }

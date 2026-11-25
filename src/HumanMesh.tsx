@@ -9,7 +9,8 @@ import { fingerJointIds, isFingerJoint, jointColor, moveSelection, rotateSelecti
 export type HumanMeshHandle = { setPose: (pose: Pose, facing?: number) => void };
 
 const RING = 2.05;
-const FINGER_SCALE = 0.16;
+const BODY_JOINT = 0.3;
+const FINGER_JOINT = 0.083;
 
 function FacingField({ facing, disabled, onEditStart, onFacing }: {
   facing: number;
@@ -59,17 +60,6 @@ function FacingField({ facing, disabled, onEditStart, onFacing }: {
 
 function yawOf(facing: number) {
   return Math.PI / 2 + facing * Math.PI / 180;
-}
-
-function localDelta(delta: THREE.Vector3, facing: number) {
-  const yaw = yawOf(facing);
-  const cos = Math.cos(yaw);
-  const sin = Math.sin(yaw);
-  return {
-    x: delta.x * cos - delta.z * sin,
-    y: delta.y,
-    z: delta.x * sin + delta.z * cos,
-  };
 }
 
 export const HumanMesh = forwardRef<HumanMeshHandle, {
@@ -154,7 +144,7 @@ export const HumanMesh = forwardRef<HumanMeshHandle, {
     const makeRing = (name: string, color: number, radius: number, tube: number) => {
       const mesh = new THREE.Mesh(
         new THREE.TorusGeometry(radius, tube, 14, 56),
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, depthTest: false, depthWrite: false }),
       );
       mesh.name = name;
       mesh.renderOrder = 4;
@@ -178,7 +168,7 @@ export const HumanMesh = forwardRef<HumanMeshHandle, {
     scene.add(moveGizmo);
     const moveHandles: THREE.Mesh[] = [];
     const makeArrow = (name: string, color: number, axis: THREE.Vector3) => {
-      const shaftMaterial = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false });
+      const shaftMaterial = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, depthTest: false, depthWrite: false });
       const headMaterial = shaftMaterial.clone();
       const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 1.15, 12), shaftMaterial);
       shaft.position.y = 1.5;
@@ -202,6 +192,7 @@ export const HumanMesh = forwardRef<HumanMeshHandle, {
     const markerPositions = new Map<BodyId, THREE.Vector3>();
     const viewDirection = new THREE.Vector3();
     const unitZ = new THREE.Vector3(0, 0, 1);
+    let gizmoPixels = 0;
     const placeGizmo = () => {
       const anchor = selectionRef.current[selectionRef.current.length - 1];
       const marker = anchor ? markerPositions.get(anchor) : undefined;
@@ -217,6 +208,14 @@ export const HumanMesh = forwardRef<HumanMeshHandle, {
         ringView.quaternion.setFromUnitVectors(unitZ, viewDirection);
         (ringView.userData.axis as THREE.Vector3).copy(viewDirection);
       }
+      if (!watching) return;
+      const distance = Math.max(camera.position.distanceTo(marker ?? controls.target), 0.01);
+      const height = mount.clientHeight || renderer.domElement.clientHeight || 1;
+      const worldPerPixel = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * distance) / height;
+      if (gizmoPixels <= 0) gizmoPixels = gizmoRadius / worldPerPixel;
+      const next = (gizmoPixels * worldPerPixel) / gizmoRadius;
+      gizmo.scale.setScalar(next);
+      moveGizmo.scale.setScalar(next);
     };
 
     const spheres = new Map<BodyId, THREE.Mesh>();
@@ -246,7 +245,7 @@ export const HumanMesh = forwardRef<HumanMeshHandle, {
         const finger = isFingerJoint(id);
         if (!sphere) {
           sphere = new THREE.Mesh(
-            new THREE.SphereGeometry(0.52, finger ? 12 : 18, finger ? 10 : 14),
+            new THREE.SphereGeometry(finger ? FINGER_JOINT : BODY_JOINT, finger ? 12 : 18, finger ? 10 : 14),
             finger
               ? new THREE.MeshBasicMaterial({ transparent: true, opacity: 1, depthTest: false, depthWrite: false })
               : new THREE.MeshStandardMaterial({ roughness: 0.4, transparent: true, depthTest: false, depthWrite: false }),
@@ -260,7 +259,7 @@ export const HumanMesh = forwardRef<HumanMeshHandle, {
         const stored = markerPositions.get(id) ?? new THREE.Vector3();
         stored.copy(position);
         markerPositions.set(id, stored);
-        sphere.scale.setScalar((chosen.has(id) ? 1.45 : 1) * (finger ? FINGER_SCALE : 1));
+        sphere.scale.setScalar(chosen.has(id) ? 1.45 : 1);
         const material = sphere.material as THREE.MeshBasicMaterial;
         material.color.set(chosen.has(id) ? 0xffffff : jointColor(id));
       }
@@ -400,7 +399,10 @@ export const HumanMesh = forwardRef<HumanMeshHandle, {
       const targets = [...handles.children, ring, knob, ...(gizmo.visible ? gizmoRings : []), ...(moveGizmo.visible ? moveHandles : [])];
       const hits = raycaster.intersectObjects(targets, false);
       const nearest = hits[0];
-      if (!nearest) return;
+      if (!nearest) {
+        if (selectionRef.current.length) onSelectRef.current([]);
+        return;
+      }
       const fingerHit = hits.find((item) => isFingerJoint(item.object.name as BodyId));
       const hit = fingerHit ?? nearest;
       event.preventDefault();
@@ -476,7 +478,7 @@ export const HumanMesh = forwardRef<HumanMeshHandle, {
         const material = item.material as THREE.MeshBasicMaterial;
         const on = activeName !== null && item.name === activeName;
         material.color.set(on ? 0xfff4c2 : (item.userData.base as number));
-        material.opacity = dimRest ? (on ? 1 : 0.28) : 0.95;
+        material.opacity = dimRest ? (on ? 0.85 : 0.28) : (on ? 0.7 : 0.45);
       }
     };
     const slideAlong = () => {
@@ -561,12 +563,11 @@ export const HumanMesh = forwardRef<HumanMeshHandle, {
       if (delta.lengthSq() < 1e-6) return;
       if (!drag.moved) onEditStartRef.current();
       drag.moved = true;
-      const local = localDelta(delta, drag.facing);
       const origin = drag.pose[drag.anchor];
       const target = {
-        x: origin.x + local.x / scale,
-        y: origin.y - local.y / scale,
-        z: (origin.z ?? 0) + local.z / scale,
+        x: origin.x + delta.x / scale,
+        y: origin.y - delta.y / scale,
+        z: (origin.z ?? 0) + delta.z / scale,
       };
       const next = moveSelection(drag.pose, drag.joints, target);
       onPoseRef.current(next);
