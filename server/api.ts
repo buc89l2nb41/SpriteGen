@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { methodById, motionLabel, MOTION_FPS, MOTION_MAKE_FRAMES, MOTION_MIN_SECONDS, MOTION_MAX_SECONDS } from "../src/methods";
 import { characterPath, cleanModel, drawCharacter, drawPuppetFrame, findAgent, generatePoseCoords, listCursorModels, readKeyFile, readPoseJoints } from "./cursorImage";
