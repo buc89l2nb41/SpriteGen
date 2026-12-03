@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { BodyEditor } from "./BodyEditor";
-import { Gallery, Player, Progress } from "./Stage";
+import { Actor, Gallery, Player, Progress } from "./Stage";
 import { actorShotPngs } from "./actorShot";
 import { characterPrompt } from "./characterPrompt";
 import { actorPoses } from "./clips";
+import { cutout } from "./cutout";
 import {
   KLING_PRICES,
   methodById,
@@ -256,6 +257,7 @@ export function App() {
   const [clipStamp, setClipStamp] = useState(0);
   const [takeStamp, setTakeStamp] = useState(0);
   const [puppetSource, setPuppetSource] = useState<"stills" | "take">("take");
+  const [hue, setHue] = useState(255);
   const [question, setQuestion] = useState<Question | null>(null);
   const answer = useRef<((yes: boolean) => void) | null>(null);
   const draftRef = useRef({ name: "", action: "", description: "" });
@@ -300,6 +302,14 @@ export function App() {
       })
       .catch(() => {});
   }, []);
+
+  // The stage takes the color opposite the character's own, so any character stands out on it.
+  useEffect(() => {
+    if (!character) return;
+    void cutout(character, 160).then(({ tint: [a, b] }) => {
+      if (a || b) setHue(Math.round((Math.atan2(b, a) * 180) / Math.PI + 540) % 360);
+    }).catch(() => {});
+  }, [character]);
 
   useEffect(() => subscribeMotions(() => setPoseTick((value) => value + 1)), []);
 
@@ -714,27 +724,6 @@ export function App() {
     });
   }
 
-  function download() {
-    if (!result) return;
-    const link = document.createElement("a");
-    link.href = result.sheet;
-    link.download = `${downloadStem(result)}-sheet.png`;
-    link.click();
-  }
-
-  async function downloadFrame(index: number) {
-    const picture = result?.frames[index];
-    if (!result || !picture) return;
-    const response = await fetch(picture);
-    if (!response.ok) throw new Error("칸을 받지 못했습니다.");
-    const url = URL.createObjectURL(await response.blob());
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${downloadStem(result)}_${String(index).padStart(2, "0")}.png`;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
   function editShot(index: number, change: Partial<PuppetShot>) {
     setPuppetShots((existing) => existing.map((shot, at) => (at === index ? { ...shot, ...change } : shot)));
   }
@@ -760,12 +749,12 @@ export function App() {
   );
 
   return (
-    <div className="app">
+    <div className="app" style={{ "--hue": hue } as CSSProperties}>
       <section className="panel" aria-label="만들기">
         <div className="panel-body">
           <header className="brand">Sprite<span>Gen</span></header>
           <button type="button" className="who" aria-pressed={screen === "character"} onClick={() => openScreen("character")}>
-            {character ? <img src={character} alt="" /> : <span className="who-empty" />}
+            <span className="who-face">{character && <Actor src={character} small />}</span>
             <span>
               <b>{character ? "기준 캐릭터" : "기준 캐릭터가 없습니다"}</b>
               <small>{character ? "눌러서 바꾸기" : "눌러서 올리기"}</small>
@@ -981,7 +970,7 @@ export function App() {
       </section>
 
       <main className={editing ? "stage" : "stage with-gallery"}>
-        <div className="stage-main">
+        <div className={editing && screen === "pose" ? "stage-main" : "stage-main lit"}>
           {making && (
             <Progress
               title={live?.title ?? "만드는 중"}
@@ -1013,12 +1002,12 @@ export function App() {
           {screen === "character" && editing && (
             <div className="casting">
               <figure>
-                {character ? <img src={character} alt="지금 기준 캐릭터" /> : <p>아직 그림이 없습니다. 그림을 올리거나 글로 그려 주세요.</p>}
+                {character ? <Actor src={character} alt="지금 기준 캐릭터" /> : <p>아직 그림이 없습니다. 그림을 올리거나 글로 그려 주세요.</p>}
                 <figcaption>지금 기준 캐릭터</figcaption>
               </figure>
               {drawn && (
                 <figure>
-                  <img src={drawn} alt="새로 그린 캐릭터" />
+                  <Actor src={drawn} alt="새로 그린 캐릭터" />
                   <figcaption>새로 그린 캐릭터</figcaption>
                   <div className="row">
                     <button type="button" className="solid" disabled={Boolean(busy)} onClick={() => void useDrawn()}>기준으로 쓰기</button>
@@ -1035,16 +1024,10 @@ export function App() {
               detail={resultDetail(result)}
               frames={result.frames}
               video={result.video}
-              onSaveFrame={(index) => void downloadFrame(index).catch((caught) => setError(caught instanceof Error ? caught.message : "칸을 받지 못했습니다."))}
-              actions={(
-                <>
-                  {methodScreen(result.source) && result.prompt && <button type="button" onClick={reuseSettings}>이 설정 불러오기</button>}
-                  {result.folder && result.frames.length > 0 && (
-                    <button type="button" disabled={Boolean(busy)} onClick={() => void clearBackdrop()}>{busy === "matte" ? "배경 지우는 중" : "배경 지우기"}</button>
-                  )}
-                  {result.sheet && <button type="button" className="solid" onClick={download}>시트 받기</button>}
-                </>
-              )}
+              sheet={result.sheet}
+              fileName={downloadStem(result)}
+              onError={setError}
+              actions={methodScreen(result.source) && result.prompt && <button type="button" onClick={reuseSettings}>이 설정 불러오기</button>}
             >
               {offer && (
                 <div className="matte" ref={showMatte}>
@@ -1061,9 +1044,15 @@ export function App() {
                 </div>
               )}
               <details className="more">
-                <summary>저장 위치와 보낸 문장</summary>
+                <summary>저장된 파일과 보낸 문장</summary>
                 <div className="stack">
                   {result.folder && <p className="help">SpriteGen/.gen/{result.folder}</p>}
+                  {result.folder && result.frames.length > 0 && (
+                    <div className="row">
+                      <button type="button" disabled={Boolean(busy)} onClick={() => void clearBackdrop()}>{busy === "matte" ? "비교 그림 만드는 중" : "저장된 파일의 배경 지우기"}</button>
+                      <span className="help">폴더에 있는 그림을 바꿉니다. 화면에서 받을 때는 필요 없습니다.</span>
+                    </div>
+                  )}
                   {result.notes.map((note) => <p key={note} className="help">{note}</p>)}
                   {result.prompt && <pre>{result.prompt}</pre>}
                 </div>

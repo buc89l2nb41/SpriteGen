@@ -1,93 +1,92 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { cutout, joinCells, type Cut } from "./cutout";
+import { Segments } from "./parts";
 
-type Look = { top: number; right: number; bottom: number; left: number; back: string | null };
+/** Longest side of a small picture, in pixels. */
+const small = 360;
+const sides = ["top", "right", "bottom", "left"] as const;
 
-const looks = new Map<string, Promise<Look | null>>();
-
-// Finds where the character is inside a frame, so empty backdrop does not make it tiny on screen.
-function measure(src: string) {
-  const known = looks.get(src);
-  if (known) return known;
-  const made = new Promise<Look | null>((resolve) => {
-    const image = new Image();
-    image.onerror = () => resolve(null);
-    image.onload = () => {
-      const scale = Math.min(1, 240 / Math.max(image.width, image.height, 1));
-      const width = Math.max(1, Math.round(image.width * scale));
-      const height = Math.max(1, Math.round(image.height * scale));
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (!ctx) return resolve(null);
-      ctx.drawImage(image, 0, 0, width, height);
-      const data = ctx.getImageData(0, 0, width, height).data;
-      const clear = data[3] < 16;
-      const columns = new Uint16Array(width);
-      const rows = new Uint16Array(height);
-      for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-          const at = (y * width + x) * 4;
-          if (data[at + 3] < 16) continue;
-          const apart = Math.max(Math.abs(data[at] - data[0]), Math.abs(data[at + 1] - data[1]), Math.abs(data[at + 2] - data[2]));
-          if (!clear && apart < 40) continue;
-          columns[x] += 1;
-          rows[y] += 1;
-        }
-      }
-      const body = (count: number) => count > 1;
-      const left = columns.findIndex(body);
-      const top = rows.findIndex(body);
-      if (left < 0 || top < 0) return resolve(null);
-      let right = width - 1;
-      let bottom = height - 1;
-      while (!body(columns[right])) right -= 1;
-      while (!body(rows[bottom])) bottom -= 1;
-      resolve({
-        left: left / width,
-        top: top / height,
-        right: 1 - (right + 1) / width,
-        bottom: 1 - (bottom + 1) / height,
-        back: clear ? null : `rgb(${data[0]}, ${data[1]}, ${data[2]})`,
-      });
-    };
-    image.src = src;
-  });
-  looks.set(src, made);
-  return made;
+/** Crops every frame by the same amount, so the character is large and does not jump around. */
+function crop(cuts: Cut[]): CSSProperties | undefined {
+  if (!cuts.length || cuts.some((cut) => !cut.clear)) return undefined;
+  const inset = sides.map((side) => `${(Math.min(...cuts.map((cut) => cut[side])) * 100).toFixed(2)}%`);
+  return { objectViewBox: `inset(${inset.join(" ")})` };
 }
 
-function useLook(sources: string[]) {
+function useCuts(sources: string[]) {
   const key = sources.join("\n");
-  const [look, setLook] = useState<Look | null>(null);
+  const [made, setMade] = useState<{ key: string; cuts: Cut[]; full: boolean }>({ key: "", cuts: [], full: false });
   useEffect(() => {
     let stop = false;
-    setLook(null);
-    void Promise.all(sources.map(measure)).then((all) => {
-      const found = all.filter((item): item is Look => item !== null);
-      if (stop || !found.length) return;
-      const least = (side: "top" | "right" | "bottom" | "left") => Math.max(0, Math.min(...found.map((item) => item[side])) - 0.02);
-      setLook({ top: least("top"), right: least("right"), bottom: least("bottom"), left: least("left"), back: found[0].back });
-    });
+    const load = async (limit?: number) => {
+      const cuts = await Promise.all(sources.map((src) => cutout(src, limit)));
+      if (!stop) setMade({ key, cuts, full: !limit });
+    };
+    // Small pictures first, so the character is on stage right away.
+    void load(small).then(() => load()).catch(() => {});
     return () => {
       stop = true;
     };
   }, [key]);
-  return look;
+  return made.key === key ? made : { cuts: [], full: false };
 }
 
-function crop(look: Look | null): CSSProperties | undefined {
-  if (!look) return undefined;
-  const side = (value: number) => `${(value * 100).toFixed(2)}%`;
-  return { objectViewBox: `inset(${side(look.top)} ${side(look.right)} ${side(look.bottom)} ${side(look.left)})` };
+/** One character without its backdrop. Waits until it is near the screen, since a gallery can be long. */
+export function Actor(props: { src: string; alt?: string; small?: boolean }) {
+  const { src } = props;
+  const [cut, setCut] = useState<Cut | null>(null);
+  const spot = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    let stop = false;
+    setCut(null);
+    const watch = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      watch.disconnect();
+      void cutout(src, props.small ? small : undefined).then((made) => {
+        if (!stop) setCut(made);
+      }).catch(() => {});
+    }, { rootMargin: "200px" });
+    if (spot.current) watch.observe(spot.current);
+    return () => {
+      stop = true;
+      watch.disconnect();
+    };
+  }, [src, props.small]);
+  return <img ref={spot} className="actor" src={cut?.src} alt={cut ? props.alt ?? "" : ""} style={cut ? crop([cut]) : undefined} />;
 }
+
+function save(file: Blob, name: string) {
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function read(src: string) {
+  const response = await fetch(src);
+  if (!response.ok) throw new Error("파일을 받지 못했습니다.");
+  return response.blob();
+}
+
+type Back = "stage" | "check" | "light" | "original";
+
+const backs: { id: Back; label: string }[] = [
+  { id: "stage", label: "무대" },
+  { id: "check", label: "투명" },
+  { id: "light", label: "흰색" },
+  { id: "original", label: "원본" },
+];
 
 export function Player(props: {
   name: string;
   detail: string;
   frames: string[];
+  sheet: string;
   video?: string;
-  onSaveFrame: (index: number) => void;
+  fileName: string;
+  onError: (message: string) => void;
   actions: ReactNode;
   children?: ReactNode;
 }) {
@@ -96,11 +95,14 @@ export function Player(props: {
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(7);
   const [source, setSource] = useState(false);
-  const [whole, setWhole] = useState(false);
-  const [back, setBack] = useState<"check" | "dark" | "light">("check");
-  const look = useLook(frames);
+  const [back, setBack] = useState<Back>("stage");
+  const { cuts, full } = useCuts(frames);
   const at = frames.length ? frame % frames.length : 0;
   const showVideo = Boolean(props.video) && (source || !frames.length);
+  const original = back === "original";
+  const clear = cuts.length > 0 && cuts.every((cut) => cut.clear);
+  const view = original ? undefined : crop(cuts);
+  const pictures = original ? frames : cuts.map((cut) => cut.src);
 
   useEffect(() => {
     if (!playing || frames.length < 2 || showVideo) return;
@@ -126,7 +128,10 @@ export function Player(props: {
     return () => window.removeEventListener("keydown", key);
   }, [frames.length, showVideo]);
 
-  const clear = look !== null && look.back === null;
+  function download(work: () => Promise<void>) {
+    work().catch((caught) => props.onError(caught instanceof Error ? caught.message : "파일을 받지 못했습니다."));
+  }
+
   return (
     <section className="player" aria-label="결과">
       <header className="stage-head">
@@ -134,71 +139,78 @@ export function Player(props: {
           <h1>{props.name}</h1>
           <p>{props.detail}</p>
         </div>
-        <div className="row">{props.actions}</div>
+        <div className="row">
+          {props.actions}
+          {props.sheet && (
+            <button
+              type="button"
+              className="solid"
+              disabled={!full}
+              onClick={() => download(async () => save(clear && !original ? await joinCells(cuts) : await read(props.sheet), `${props.fileName}-sheet.png`))}
+            >
+              {clear && !original ? "투명 시트 받기" : "시트 받기"}
+            </button>
+          )}
+        </div>
       </header>
-      <div className={clear ? `screen ${back}` : "screen"} style={look?.back && !showVideo ? { background: look.back } : undefined}>
+      <div className={`screen ${showVideo ? "original" : back}`}>
         {showVideo
           ? <video src={props.video} autoPlay loop muted playsInline controls />
-          : <img src={frames[at]} alt={`${props.name} ${at + 1}번 칸`} style={whole ? undefined : crop(look)} />}
+          : pictures[at] && <img className={view ? "stands" : undefined} src={pictures[at]} alt={`${props.name} ${at + 1}번 칸`} style={view} />}
       </div>
-      {frames.length > 1 && !showVideo && (
-        <div className="film">
-          {frames.map((src, index) => (
-            <button
-              key={src}
-              type="button"
-              aria-label={`${index + 1}번 칸 보기`}
-              aria-pressed={index === at}
-              style={look?.back ? { background: look.back } : undefined}
-              onClick={() => {
-                setPlaying(false);
-                setFrame(index);
-              }}
-            >
-              <img src={src} alt="" style={crop(look)} />
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="row transport">
+      <div className="deck">
         {frames.length > 1 && !showVideo && (
-          <>
-            <button type="button" className="solid" onClick={() => setPlaying((value) => !value)}>{playing ? "멈춤" : "재생"}</button>
-            <label className="speed">
-              <span>속도</span>
-              <input type="range" min={3} max={16} value={speed} onChange={(event) => setSpeed(Number(event.target.value))} />
-              <output>초당 {speed}칸</output>
-            </label>
-          </>
-        )}
-        {frames.length > 0 && !showVideo && (
-          <>
-            <button type="button" aria-pressed={whole} onClick={() => setWhole((value) => !value)}>여백까지 보기</button>
-            <button type="button" onClick={() => props.onSaveFrame(at)}>{at + 1}번 칸 받기</button>
-          </>
-        )}
-        {props.video && frames.length > 0 && (
-          <button type="button" aria-pressed={source} onClick={() => setSource((value) => !value)}>원본 영상</button>
-        )}
-        {clear && !showVideo && (
-          <span className="swatches">
-            {([["check", "바둑판 배경"], ["dark", "어두운 배경"], ["light", "밝은 배경"]] as const).map(([id, label]) => (
-              <button key={id} type="button" className={id} aria-label={label} title={label} aria-pressed={back === id} onClick={() => setBack(id)} />
+          <div className="film">
+            {frames.map((src, index) => (
+              <button
+                key={src}
+                type="button"
+                aria-label={`${index + 1}번 칸 보기`}
+                aria-pressed={index === at}
+                onClick={() => {
+                  setPlaying(false);
+                  setFrame(index);
+                }}
+              >
+                {pictures[index] && <img src={pictures[index]} alt="" style={view} />}
+                <span>{index + 1}</span>
+              </button>
             ))}
-          </span>
+          </div>
         )}
+        <div className="row transport">
+          {frames.length > 1 && !showVideo && (
+            <>
+              <button type="button" className="play" onClick={() => setPlaying((value) => !value)}>{playing ? "멈춤" : "재생"}</button>
+              <label className="speed">
+                <span>속도</span>
+                <input type="range" min={3} max={16} value={speed} onChange={(event) => setSpeed(Number(event.target.value))} />
+                <output>초당 {speed}칸</output>
+              </label>
+            </>
+          )}
+          {cuts.length > 0 && !showVideo && (
+            <button type="button" disabled={!full} onClick={() => download(async () => save(await read(pictures[at]), `${props.fileName}_${String(at).padStart(2, "0")}.png`))}>
+              {at + 1}번 칸 받기
+            </button>
+          )}
+          {props.video && frames.length > 0 && (
+            <button type="button" onClick={() => setSource((value) => !value)}>{source ? "칸으로 돌아가기" : "원본 영상"}</button>
+          )}
+          {clear && !showVideo && (
+            <div className="backs">
+              <Segments
+                label="배경"
+                value={back}
+                options={backs.filter((item) => item.id !== "original" || cuts[0].src !== frames[0])}
+                onChange={setBack}
+              />
+            </div>
+          )}
+        </div>
+        {props.children}
       </div>
-      {props.children}
     </section>
-  );
-}
-
-function Thumb(props: { src: string }) {
-  const [look, setLook] = useState<Look | null>(null);
-  return (
-    <span className="thumb" style={look?.back ? { background: look.back } : undefined}>
-      <img src={props.src} alt="" loading="lazy" style={crop(look)} onLoad={() => void measure(props.src).then(setLook)} />
-    </span>
   );
 }
 
@@ -213,7 +225,7 @@ export function Gallery(props: {
       <div className="gallery-list">
         {props.items.map((item) => (
           <button key={item.folder} type="button" aria-pressed={item.folder === props.current} onClick={() => props.onOpen(item.folder)}>
-            {item.image ? <Thumb src={item.image} /> : <span className="thumb">영상만 있음</span>}
+            <span className="thumb">{item.image ? <Actor src={item.image} small /> : "영상만 있음"}</span>
             <b>{item.name}</b>
             <small>{item.detail}</small>
           </button>
