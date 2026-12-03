@@ -1,0 +1,36 @@
+{
+  "manifestVersion": 1,
+  "id": "spritegen",
+  "name": "SpriteGen",
+  "summary": "기준 그림 한 장과 동작 문장으로 8칸 스프라이트를 만듭니다.",
+  "requires": { "node": ">=20" },
+  "install": {
+    "check": ["node_modules/@modelcontextprotocol/sdk", "node_modules/tsx", "node_modules/sharp"],
+    "command": "npm install"
+  },
+  "mcp": { "command": "node --import tsx server/mcp/server.ts" },
+  "startTimeoutSec": 60,
+  "env": [
+    { "name": "FAL_KEY", "label": "fal.ai 키", "note": "영상 생성(유료)에 씁니다. 도구 폴더의 .env에 값이 있으면 그쪽이 먼저입니다." },
+    { "name": "CURSOR_API_KEY", "label": "Cursor API 키", "note": "기준 그림 그리기에 씁니다. 도구 폴더의 .env에 값이 있으면 그쪽이 먼저입니다." }
+  ],
+  "files": { "inputs": ["png", "jpg", "webp"], "outputs": ["png", "mp4", "txt", "json"], "outputDir": ".gen/mcp" },
+  "actions": {
+    "status": {
+      "paid": false,
+      "produces": ["json"],
+      "test": { "arguments": {} }
+    },
+    "set_character": {
+      "paid": false,
+      "produces": ["png"]
+    },
+    "generate_sprite": {
+      "paid": true,
+      "produces": ["png", "mp4"],
+      "costHint": { "note": "3초 스탠다드 약 $0.25, 프로 약 $0.34", "source": "AGENTS.md" },
+      "paidTest": { "arguments": { "motion": "punch", "action": "주먹을 한 번 내지른다" } }
+    }
+  },
+  "docs": ["AGENTS.md", "README.md"]
+}

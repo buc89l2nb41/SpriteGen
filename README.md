@@ -43,6 +43,25 @@
 
 돈이 나가는 호출(`generate-method`, `character-draw`, `puppet-frame`, `puppet`, `pose-coords`)은 AGENTS.md에 따로 적어 두었고, 시키기 전에는 부르지 않게 했습니다.
 
+## MCP 플러그인으로 쓰기
+
+포트를 열지 않는 stdio MCP 서버로도 쓸 수 있습니다. MakerHub에 붙이거나(`makerhub-plugin.json`), Claude Code 같은 MCP 클라이언트에 바로 등록합니다.
+
+```bash
+npm run mcp
+```
+
+| 도구 | 하는 일 | 돈 |
+|------|---------|----|
+| `status` | fal 키, Cursor 키, 기준 그림, 진행 중인 생성이 있는지 (키 값은 돌려주지 않음) | 안 듦 |
+| `set_character` | 기준 그림(`.gen/character.png`)을 바꿈 | 안 듦 |
+| `generate_sprite` | 문장참고(Kling)로 영상을 만들고 8칸으로 자름 | 듦 |
+
+- `generate_sprite`는 MakerHub 아래서는 허브가 사람 승인 뒤에 주는 일회용 승인 번호가 있어야 실행합니다. 허브 밖에서는 `PAID_ALLOWED=1`일 때만 실행합니다.
+- 결과는 `.gen/mcp/<작업 번호>/`에 복사되고, 원래 생성 폴더(`.gen/<시각>/`)도 그대로 남아 웹 화면 기록에서 보입니다.
+- 웹 화면이 켜져 있어도 같이 쓸 수 있습니다. 진행 중인 생성(`.gen/live.json`)이 있으면 새 생성을 시작하지 않습니다.
+- 포즈참고, 영상참고, 기준 그림 그리기는 아직 웹 화면에서만 합니다.
+
 ## 실행
 
 - Node.js, [fal](https://fal.ai) 키, 기준 그림을 그리거나 포즈를 만들 때는 Cursor agent CLI가 필요합니다.
