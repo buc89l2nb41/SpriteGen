@@ -450,156 +450,158 @@ export function BodyEditor(props: {
 
   return (
     <div className="body-editor">
-      <div className="pose-prompt">
-        <label>
-          <span>자세 프롬프트</span>
-          <span className="pose-prompt-row">
-            <textarea
-              className="short"
-              value={poseText}
-              placeholder="원하는 자세를 입력해주세요"
-              onChange={(event) => setPoseText(event.target.value)}
+      <div className="pose-work">
+        <div className="actions">
+          <button type="button" className={tool === "move" ? "active" : ""} onClick={() => setTool("move")}>이동</button>
+          <button type="button" className={tool === "rotate" ? "active" : ""} onClick={() => setTool("rotate")}>회전</button>
+          <button type="button" disabled={!canUndo || playing} onClick={undoEdit}>실행 취소</button>
+          {current > 0 && current < frames.length - 1 && (
+            <span className="frame-key">
+              <button type="button" className={frame.key ? "" : "active"} onClick={() => setMiddleKey(false)}>보간</button>
+              <button type="button" className={frame.key ? "active" : ""} onClick={() => setMiddleKey(true)}>수정</button>
+            </span>
+          )}
+        </div>
+        <div className="pose-views">
+          <HumanMesh
+            ref={humanRef}
+            pose={editingPose ?? reviewPose ?? frame.pose}
+            facing={frameFacing(frame)}
+            tool={tool}
+            selection={selection}
+            disabled={playing}
+            onSelect={setSelection}
+            onEditStart={rememberUndo}
+            onPose={(pose) => commitPose(pose, current, editingRef.current)}
+            onFacing={(facing) => {
+              if (editingRef.current !== null) return;
+              setFrames((existing) => editFacing(existing, currentRef.current, facing));
+            }}
+          />
+        </div>
+        <div className="pose-frames">
+          {frames.map((item, index) => (
+            <button
+              key={index}
+              type="button"
+              className={index === current && !playing ? "active" : ""}
+              onClick={() => {
+                setPlaying(false);
+                setCurrent(index);
+              }}
+            >
+              <PoseThumb pose={item.pose} facing={frameFacing(item)} />
+              <span>{frameLabel(index, frames.length, item.key)}{Math.abs(frameFacing(item)) > 0.5 ? ` ${Math.round(frameFacing(item))}°` : ""}</span>
+            </button>
+          ))}
+        </div>
+        <p className="plain">
+          {editingMoment !== null && moments[editingMoment]
+            ? `만든 자세 · ${toolName(tool)} · 선택 ${chosenLabel(selection)} · ${frame ? frameLabel(current, frames.length, frame.key) : ""}`
+            : `${toolName(tool)} · 선택 ${chosenLabel(selection)} · ${frame ? frameLabel(current, frames.length, frame.key) : ""} · Shift로 점을 더 고릅니다`}
+        </p>
+        <div className="actions">
+          <button type="button" className={playing ? "active" : ""} onClick={() => {
+            if (!playing && editingRef.current !== null) setEditing(null);
+            setPlaying((value) => !value);
+          }}>
+            {playing ? "편집으로" : "재생"}
+          </button>
+          <label className="frame-count">
+            <span>프레임 {frames.length}</span>
+            <input
+              type="range"
+              min={2}
+              max={8}
+              value={frames.length}
+              onChange={(event) => {
+                const count = Number(event.target.value);
+                setFrames((existing) => resizeTimeline(existing, count));
+                setCurrent((index) => Math.min(index, count - 1));
+              }}
+            />
+          </label>
+          <button type="button" className="solid push" disabled={props.busy} onClick={() => props.onMake(framesRef.current)}>
+            {props.busy ? "저장 중" : `${props.motionLabel} 영상 만들기`}
+          </button>
+        </div>
+      </div>
+      <div className="pose-side">
+        <div className="pose-prompt">
+          <label>
+            <span>자세 프롬프트</span>
+            <span className="pose-prompt-row">
+              <textarea
+                className="short"
+                value={poseText}
+                placeholder="원하는 자세를 입력해주세요"
+                onChange={(event) => setPoseText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    applyPoseText();
+                  }
+                }}
+              />
+              <button type="button" className="primary" onClick={applyPoseText}>전송</button>
+            </span>
+          </label>
+        </div>
+        {poseNote && <p className="plain">{poseNote}</p>}
+        {moments[0] && (
+          <PoseMoments
+            moment={moments[0]}
+            facing={frameFacing(frame)}
+            onMake={() => void makeMomentPose(0)}
+            onApply={applyDraft}
+            onClear={() => retryMoment(0)}
+            onFeedbackText={(text) => patchMoment(0, { feedback: text })}
+            onFeedback={() => void sendFeedback(0)}
+            onUndo={() => undoMoment(0)}
+            onCancel={() => {
+              setEditing(null);
+              setMoments([]);
+              setReviewPose(null);
+            }}
+          />
+        )}
+        <div className="pose-library">
+          <p className="meta">저장된 자세</p>
+          <div className="pose-library-row">
+            <input
+              value={libraryName}
+              placeholder="이름, 비우면 자세 1"
+              maxLength={40}
+              onChange={(event) => setLibraryName(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
+                if (event.key === "Enter") {
                   event.preventDefault();
-                  applyPoseText();
+                  void saveLibraryPose();
                 }
               }}
             />
-            <button type="button" className="primary" onClick={applyPoseText}>전송</button>
-          </span>
-        </label>
-      </div>
-      {poseNote && <p className="plain">{poseNote}</p>}
-      {moments[0] && (
-        <PoseMoments
-          moment={moments[0]}
-          facing={frameFacing(frame)}
-          onMake={() => void makeMomentPose(0)}
-          onApply={applyDraft}
-          onClear={() => retryMoment(0)}
-          onFeedbackText={(text) => patchMoment(0, { feedback: text })}
-          onFeedback={() => void sendFeedback(0)}
-          onUndo={() => undoMoment(0)}
-          onCancel={() => {
-            setEditing(null);
-            setMoments([]);
-            setReviewPose(null);
-          }}
-        />
-      )}
-      <div className="actions">
-        <button type="button" className={tool === "move" ? "active" : ""} onClick={() => setTool("move")}>이동</button>
-        <button type="button" className={tool === "rotate" ? "active" : ""} onClick={() => setTool("rotate")}>회전</button>
-        <button type="button" disabled={!canUndo || playing} onClick={undoEdit}>실행 취소</button>
-      </div>
-      <div className="pose-views">
-        <HumanMesh
-          ref={humanRef}
-          pose={editingPose ?? reviewPose ?? frame.pose}
-          facing={frameFacing(frame)}
-          tool={tool}
-          selection={selection}
-          disabled={playing}
-          onSelect={setSelection}
-          onEditStart={rememberUndo}
-          onPose={(pose) => commitPose(pose, current, editingRef.current)}
-          onFacing={(facing) => {
-            if (editingRef.current !== null) return;
-            setFrames((existing) => editFacing(existing, currentRef.current, facing));
-          }}
-        />
-      </div>
-      <div className="pose-frames">
-        {frames.map((item, index) => (
-          <button
-            key={index}
-            type="button"
-            className={index === current && !playing ? "active" : ""}
-            onClick={() => {
-              setPlaying(false);
-              setCurrent(index);
-            }}
-          >
-            <PoseThumb pose={item.pose} facing={frameFacing(item)} />
-            <span>{frameLabel(index, frames.length, item.key)}{Math.abs(frameFacing(item)) > 0.5 ? ` ${Math.round(frameFacing(item))}°` : ""}</span>
-          </button>
-        ))}
-      </div>
-      <div className="pose-library">
-        <p className="meta">저장된 자세</p>
-        <div className="pose-library-row">
-          <input
-            value={libraryName}
-            placeholder="이름, 비우면 자세 1"
-            maxLength={40}
-            onChange={(event) => setLibraryName(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void saveLibraryPose();
-              }
-            }}
-          />
-          <button type="button" disabled={libraryBusy} onClick={() => void saveLibraryPose()}>
-            {libraryBusy ? "저장 중" : "이 프레임 저장"}
-          </button>
-        </div>
-        {libraryNote && <p className="plain">{libraryNote}</p>}
-        {library.length === 0 ? (
-          <p className="plain">저장된 자세가 없습니다.</p>
-        ) : (
-          <div className="pose-library-list">
-            {library.map((item) => (
-              <div key={item.id} className="pose-library-item">
-                <button type="button" onClick={() => useLibraryPose(item)}>
-                  <PoseThumb pose={item.pose} facing={item.facing} />
-                  <span>{item.name}{Math.abs(item.facing) > 0.5 ? ` ${Math.round(item.facing)}°` : ""}</span>
-                </button>
-                <button type="button" onClick={() => void removeLibraryPose(item.id)}>삭제</button>
-              </div>
-            ))}
+            <button type="button" disabled={libraryBusy} onClick={() => void saveLibraryPose()}>
+              {libraryBusy ? "저장 중" : "이 프레임 저장"}
+            </button>
           </div>
-        )}
-      </div>
-      <p className="plain">
-        {editingMoment !== null && moments[editingMoment]
-          ? `만든 자세 · ${toolName(tool)} · 선택 ${chosenLabel(selection)} · ${frame ? frameLabel(current, frames.length, frame.key) : ""}`
-          : `${toolName(tool)} · 선택 ${chosenLabel(selection)} · ${frame ? frameLabel(current, frames.length, frame.key) : ""} · Shift로 점을 더 고릅니다`}
-      </p>
-      <div className="actions">
-        <button type="button" className={playing ? "active" : ""} onClick={() => {
-          if (!playing && editingRef.current !== null) setEditing(null);
-          setPlaying((value) => !value);
-        }}>
-          {playing ? "편집으로" : "재생"}
-        </button>
-        <button type="button" disabled={props.busy} onClick={() => props.onMake(framesRef.current)}>
-          {props.busy ? "저장 중" : `${props.motionLabel} 영상 만들기`}
-        </button>
-      </div>
-      <label>
-        <span>프레임 {frames.length}</span>
-        <input
-          type="range"
-          min={2}
-          max={8}
-          value={frames.length}
-          onChange={(event) => {
-            const count = Number(event.target.value);
-            setFrames((existing) => resizeTimeline(existing, count));
-            setCurrent((index) => Math.min(index, count - 1));
-          }}
-        />
-      </label>
-      {current > 0 && current < frames.length - 1 && (
-        <div className="actions">
-          <span className="frame-key">
-            <button type="button" className={frame.key ? "" : "active"} onClick={() => setMiddleKey(false)}>보간</button>
-            <button type="button" className={frame.key ? "active" : ""} onClick={() => setMiddleKey(true)}>수정</button>
-          </span>
+          {libraryNote && <p className="plain">{libraryNote}</p>}
+          {library.length === 0 ? (
+            <p className="plain">저장된 자세가 없습니다.</p>
+          ) : (
+            <div className="pose-library-list">
+              {library.map((item) => (
+                <div key={item.id} className="pose-library-item">
+                  <button type="button" onClick={() => useLibraryPose(item)}>
+                    <PoseThumb pose={item.pose} facing={item.facing} />
+                    <span>{item.name}{Math.abs(item.facing) > 0.5 ? ` ${Math.round(item.facing)}°` : ""}</span>
+                  </button>
+                  <button type="button" onClick={() => void removeLibraryPose(item.id)}>삭제</button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 }

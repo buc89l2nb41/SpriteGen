@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BodyEditor } from "./BodyEditor";
+import { Gallery, Player, Progress } from "./Stage";
 import { actorShotPngs } from "./actorShot";
+import { characterPrompt } from "./characterPrompt";
 import { actorPoses } from "./clips";
 import {
   KLING_PRICES,
   methodById,
-  methods,
   motionLabel,
   motionPrice,
   MOTION_MAX_SECONDS,
@@ -13,9 +14,9 @@ import {
   type KlingQuality,
   type MethodId,
 } from "./methods";
-import { adoptMotion, clearPoseStore, motionTurns, subscribeMotions, type Frame } from "./pose";
-import { characterPrompt } from "./characterPrompt";
 import { motionPrompt } from "./motionPrompt";
+import { Ask, Drop, PromptField, Segments, type Question } from "./parts";
+import { adoptMotion, clearPoseStore, motionTurns, subscribeMotions, type Frame } from "./pose";
 
 type Result = {
   source: string;
@@ -55,10 +56,24 @@ type HistoryItem = {
 
 type Screen = "character" | MethodId;
 
-const menu: { id: Screen; label: string; hint: string }[][] = [
-  [{ id: "character", label: "캐릭터", hint: "기준 그림" }],
-  methods.map((item) => ({ id: item.id, label: item.label, hint: item.hint })),
+const methodTabs: { id: MethodId; label: string; hint: string }[] = [
+  { id: "kling", label: "문장참고", hint: "글로 설명" },
+  { id: "pose", label: "포즈참고", hint: "3D 몸으로" },
+  { id: "puppet", label: "영상참고", hint: "영상을 따라" },
 ];
+
+const presets: { name: string; action: string; loop: boolean }[] = [
+  { name: "대기", action: "제자리에서 숨을 쉬며 몸을 가볍게 움직인다", loop: true },
+  { name: "걷기", action: "제자리에서 앞을 보고 걷는다", loop: true },
+  { name: "달리기", action: "제자리에서 앞을 보고 달린다", loop: true },
+  { name: "주먹", action: "주먹을 한 번 내지르고 처음 자세로 돌아온다", loop: false },
+  { name: "발차기", action: "앞으로 한 번 차고 처음 자세로 돌아온다", loop: false },
+  { name: "점프", action: "위로 한 번 뛰었다가 제자리에 내려온다", loop: false },
+  { name: "맞기", action: "한 대 맞고 뒤로 휘청인다", loop: false },
+  { name: "쓰러짐", action: "뒤로 쓰러져 바닥에 눕는다", loop: false },
+];
+
+const imageFiles = { accept: "image/png,image/jpeg,image/webp", pattern: /\.(png|jpe?g|webp)$/i };
 
 const sourceLabels: Record<string, string> = {
   kling: "문장참고",
@@ -97,13 +112,6 @@ function downloadStem(result: { prompt?: string; motion?: string }) {
 function motionTitle(motion = "") {
   if (!motion || motion === "current" || motion === "draft" || motion === "sprite" || motion.startsWith("set-")) return "";
   return motionLabel(motion);
-}
-
-function resultStamp(result: { source: string; motion?: string; prompt?: string; number?: number; at?: number }) {
-  const methodName = sourceLabels[result.source] ?? result.source;
-  const label = promptName(result.prompt) || motionTitle(result.motion);
-  const name = label ? `${methodName} · ${label}` : methodName;
-  return [result.number ? `#${result.number}` : "", result.at ? formatWhen(result.at) : "", name].filter(Boolean).join(" · ");
 }
 
 function methodScreen(source: string): MethodId | null {
@@ -175,95 +183,29 @@ function readStill(file: File) {
   });
 }
 
-function SelectedCharacter(props: { image: string | null; onDrop: (file: File) => void }) {
-  function takeDrop(event: DragEvent) {
-    event.preventDefault();
-    const file = [...event.dataTransfer.files].find((entry) => /\.(png|jpe?g|webp)$/i.test(entry.name));
-    if (file) props.onDrop(file);
-  }
-  return (
-    <>
-      <h2 className="result-name">기준 그림</h2>
-      {props.image ? (
-        <>
-          <p className="plain">SpriteGen/.gen/character.png</p>
-          <div className="player" onDragOver={(event) => event.preventDefault()} onDrop={takeDrop}>
-            <img src={props.image} alt="기준 캐릭터" />
-          </div>
-        </>
-      ) : (
-        <div className="player" onDragOver={(event) => event.preventDefault()} onDrop={takeDrop}>
-          <p className="meta">아직 고른 그림이 없습니다. 파일을 올리거나 이 칸에 놓으세요.</p>
-        </div>
-      )}
-    </>
-  );
+function resultName(item: { motion?: string; prompt?: string }) {
+  return promptName(item.prompt) || motionTitle(item.motion) || "이름 없는 동작";
 }
 
-function ChosenCharacter(props: { image: string }) {
-  return (
-    <div className="chosen-character">
-      <p className="meta">기준 캐릭터</p>
-      <img className="character-preview" src={props.image} alt="기준 캐릭터" />
-    </div>
-  );
+function resultDetail(item: { source: string; number?: number; at?: number }) {
+  return [sourceLabels[item.source] ?? item.source, item.at ? formatWhen(item.at) : ""].filter(Boolean).join(", ");
+}
+
+function showMatte(panel: HTMLElement | null) {
+  panel?.scrollIntoView({ block: "nearest" });
+}
+
+function showStage() {
+  document.querySelector(".stage-main")?.scrollTo({ top: 0 });
+  document.querySelector(".stage")?.scrollIntoView({ block: "start" });
+}
+
+function savedResult(item: HistoryItem): Result {
+  return { ...item, raw: "", score: 0, notes: [], log: "" };
 }
 
 function usable(seconds: number) {
   return seconds >= MOTION_MIN_SECONDS && seconds <= MOTION_MAX_SECONDS;
-}
-
-function MatteChoices(props: {
-  offer: { compare: string; aHow: string; bHow: string; cHow: string; dHow: string; hasB: boolean };
-  busy: string;
-  onChoose: (pick: "a" | "b" | "c" | "d") => void;
-}) {
-  const saving = props.busy === "matte-choice";
-  return (
-    <div className="matte-offer">
-      <img src={props.offer.compare} alt="A, B, C와 배경을 그대로 둔 D를 나란히 비교" />
-      <p className="meta">A {props.offer.aHow}</p>
-      <p className="meta">B {props.offer.bHow}</p>
-      <p className="meta">C {props.offer.cHow}</p>
-      <p className="meta">D {props.offer.dHow}</p>
-      <div className="actions">
-        <button type="button" disabled={Boolean(props.busy)} onClick={() => props.onChoose("a")}>
-          {saving ? "저장 중" : "A 사용"}
-        </button>
-        <button type="button" disabled={Boolean(props.busy) || !props.offer.hasB} onClick={() => props.onChoose("b")}>
-          {saving ? "저장 중" : "B 사용"}
-        </button>
-        <button type="button" disabled={Boolean(props.busy)} onClick={() => props.onChoose("c")}>
-          {saving ? "저장 중" : "C 사용"}
-        </button>
-        <button type="button" disabled={Boolean(props.busy)} onClick={() => props.onChoose("d")}>
-          {saving ? "저장 중" : "D 사용"}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function FinalPrompt(props: { value: string; edited: boolean; onChange: (value: string) => void; onReset: () => void; note?: string }) {
-  return (
-    <div className="final-prompt">
-      <label>
-        <span>보낼 문장</span>
-        <textarea
-          className="final-prompt-text"
-          value={props.value}
-          maxLength={4000}
-          onChange={(event) => props.onChange(event.target.value)}
-        />
-      </label>
-      <p className="plain">{props.note ?? "이 문장이 한 편 뽑기에서 fal.ai로 전송됩니다."}</p>
-      {props.edited && (
-        <div className="actions">
-          <button type="button" onClick={props.onReset}>기본 문장으로</button>
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function App() {
@@ -278,6 +220,7 @@ export function App() {
   const [model, setModel] = useState(() => localStorage.getItem("pp-model") || "auto");
   const [models, setModels] = useState<{ id: string; label: string }[]>([{ id: "auto", label: "계정 기본" }]);
   const [status, setStatus] = useState({
+    ready: false,
     key: false,
     agent: false,
     character: false,
@@ -289,19 +232,18 @@ export function App() {
     bodySeconds: 0,
     puppetSeconds: 0,
   });
-  const [screen, setScreen] = useState<Screen>("character");
+  const [screen, setScreen] = useState<Screen>("kling");
+  const [view, setView] = useState<"edit" | "result">("edit");
   const [promptEdit, setPromptEdit] = useState<string | null>(null);
   const [setName, setSetName] = useState("");
   const [loop, setLoop] = useState(() => localStorage.getItem("pp-loop") === "1");
   const [puppetShots, setPuppetShots] = useState<PuppetShot[]>([]);
-  const [puppetFrameError, setPuppetFrameError] = useState("");
   const [redrawIndex, setRedrawIndex] = useState<number | null>(null);
   const [puppetFrames, setPuppetFrames] = useState(() => {
     const saved = Number(localStorage.getItem("pp-puppet-frames"));
     return saved >= 2 && saved <= 8 ? saved : 6;
   });
   const stillToken = useRef(0);
-  const [showSource, setShowSource] = useState(false);
   const [matteOffer, setMatteOffer] = useState<{ folder: string; compare: string; aHow: string; bHow: string; cHow: string; dHow: string; hasB: boolean } | null>(null);
   const [live, setLive] = useState<{ title: string; phase: string; since: number } | null>(null);
   const [now, setNow] = useState(Date.now());
@@ -310,14 +252,12 @@ export function App() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [sets, setSets] = useState<Result[]>([]);
-  const [active, setActive] = useState(0);
-  const [frame, setFrame] = useState(0);
+  const [result, setResult] = useState<Result | null>(null);
   const [clipStamp, setClipStamp] = useState(0);
   const [takeStamp, setTakeStamp] = useState(0);
-  const [puppetSource, setPuppetSource] = useState<"stills" | "take">("stills");
-  const result = sets[active] ?? null;
-  const loadedPrompt = useRef<string | null>(null);
+  const [puppetSource, setPuppetSource] = useState<"stills" | "take">("take");
+  const [question, setQuestion] = useState<Question | null>(null);
+  const answer = useRef<((yes: boolean) => void) | null>(null);
   const draftRef = useRef({ name: "", action: "", description: "" });
   draftRef.current = { name: setName, action, description };
 
@@ -325,7 +265,8 @@ export function App() {
     void (async () => {
       const response = await fetch("/api/status");
       const statusBody = await response.json();
-      setStatus(statusBody);
+      setStatus({ ...statusBody, ready: true });
+      if (!statusBody.take && statusBody.puppetSeconds > 0) setPuppetSource("stills");
       const boot = typeof statusBody.boot === "string" ? statusBody.boot : "";
       const previous = localStorage.getItem("pp-boot");
       if (boot && previous === boot) {
@@ -349,13 +290,15 @@ export function App() {
       const picture = await fetch("/api/character");
       const pictureBody = await picture.json() as { character?: string | null };
       if (pictureBody.character) setCharacter(pictureBody.character);
-    })();
+      else setScreen("character");
+    })().catch(() => setError("SpriteGen 서버에 연결하지 못했습니다. 서버가 켜져 있는지 확인하고 새로고침하세요."));
     void loadHistory();
     void fetch("/api/models")
       .then((response) => response.json())
       .then((body: { models?: { id: string; label: string }[] }) => {
         if (body.models?.length) setModels(body.models);
-      });
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => subscribeMotions(() => setPoseTick((value) => value + 1)), []);
@@ -370,6 +313,7 @@ export function App() {
 
   useEffect(() => {
     let stop = false;
+    let working = false;
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
     async function poll() {
       try {
@@ -378,6 +322,8 @@ export function App() {
         if (stop) return;
         if (body.live) setLive(body.live);
         else if (!busyRef.current) setLive(null);
+        if (working && !body.live) void loadHistory();
+        working = Boolean(body.live);
       } catch {
         // 서버가 잠시 응답하지 않아도 마지막 진행 문구를 유지합니다.
       }
@@ -392,55 +338,43 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!result?.frames.length || busy) return;
-    const timer = window.setInterval(() => {
-      setFrame((current) => (current + 1) % result.frames.length);
-    }, 140);
-    return () => window.clearInterval(timer);
-  }, [result, busy]);
-
-  useEffect(() => {
-    setSets((current) => {
-      let changed = false;
-      const next = current.map((item) => {
-        if (!item.folder) return item;
-        const found = history.find((entry) => entry.folder === item.folder);
-        if (!found || (item.number === found.number && item.at === found.at && item.prompt === found.prompt)) return item;
-        changed = true;
-        return { ...item, number: found.number, at: found.at, prompt: found.prompt };
-      });
-      return changed ? next : current;
-    });
-  }, [history]);
-
-  useEffect(() => {
-    if (loadedPrompt.current !== null) {
-      setPromptEdit(loadedPrompt.current);
-      loadedPrompt.current = null;
-      return;
-    }
-    setPromptEdit(null);
-  }, [screen]);
-
-  const puppetMotion = useRef(workMotion);
-  useEffect(() => {
     stillToken.current += 1;
-    const switched = puppetMotion.current !== workMotion;
-    puppetMotion.current = workMotion;
-    setPuppetFrameError("");
     setRedrawIndex(null);
-    setPuppetShots((existing) => fitPuppetShots(switched ? [] : existing, puppetFrames));
+    setPuppetShots((existing) => fitPuppetShots(existing, puppetFrames));
   }, [puppetFrames]);
 
-  async function refresh() {
-    const response = await fetch("/api/status");
-    setStatus(await response.json());
+  function ask(next: Question) {
+    return new Promise<boolean>((resolve) => {
+      answer.current = resolve;
+      setQuestion(next);
+    });
+  }
+
+  function reply(yes: boolean) {
+    setQuestion(null);
+    answer.current?.(yes);
+    answer.current = null;
   }
 
   async function loadHistory() {
-    const response = await fetch("/api/history");
-    const body = await response.json() as { items?: HistoryItem[] };
-    setHistory(body.items ?? []);
+    try {
+      const response = await fetch("/api/history");
+      const body = await response.json() as { items?: HistoryItem[] };
+      const items = body.items ?? [];
+      setHistory(items);
+      setResult((current) => {
+        if (!current) return items.length ? savedResult(items[0]) : null;
+        const found = items.find((item) => item.folder === current.folder);
+        return found ? { ...current, number: found.number, at: found.at, prompt: found.prompt } : current;
+      });
+    } catch {
+      setError("지난 결과를 불러오지 못했습니다. 새로고침해 보세요.");
+    }
+  }
+
+  async function refresh() {
+    const response = await fetch("/api/status");
+    setStatus({ ...(await response.json()), ready: true });
   }
 
   async function post<T>(path: string, payload: unknown) {
@@ -466,52 +400,37 @@ export function App() {
     }
   }
 
-  function openSaved(item: HistoryItem) {
-    setShowSource(false);
+  function openSaved(folder: string) {
+    const item = history.find((entry) => entry.folder === folder);
+    if (!item) return;
     setMatteOffer(null);
-    setSets([{
-      source: item.source,
-      raw: "",
-      frames: item.frames,
-      sheet: item.sheet,
-      score: 0,
-      notes: [],
-      log: "",
-      motion: item.motion || undefined,
-      video: item.video || undefined,
-      folder: item.folder,
-      number: item.number,
-      at: item.at,
-      prompt: item.prompt,
-      cellWidth: item.cellWidth,
-      cellHeight: item.cellHeight,
-      sourceWidth: item.sourceWidth,
-      sourceHeight: item.sourceHeight,
-    }]);
-    setActive(0);
-    setFrame(0);
-    const next = methodScreen(item.source);
-    const named = promptName(item.prompt);
-    if (named) {
-      setSetName(named);
-      localStorage.setItem("pp-name", named);
-    }
+    setResult(savedResult(item));
+    setView("result");
+    showStage();
+  }
+
+  function reuseSettings() {
+    const next = result && methodScreen(result.source);
+    const prompt = result?.prompt?.trim() ?? "";
+    if (!next || !prompt) return;
+    const line = (pattern: RegExp) => prompt.match(pattern)?.[1]?.trim() ?? "";
+    const name = promptName(prompt);
+    const told = line(/^Action:\s*(.+?)\.?\s*$/m);
+    const marks = line(/^Markings on this same character.*?side:\s*(.+?)\.?\s*$/m);
+    const look = line(/^Style:\s*(.+?)\.?\s*$/m) || "pixel art";
+    const looped = /starts and ends in exactly the same pose/.test(prompt);
+    rememberName(name);
+    rememberDescription(marks);
+    setStyle(look);
     if (next === "kling") {
-      const looped = /starts and ends in exactly the same pose/.test(item.prompt);
-      setLoop(looped);
-      localStorage.setItem("pp-loop", looped ? "1" : "0");
-      const actionLine = item.prompt.match(/^Action:\s*(.+?)\.?\s*$/m)?.[1]?.trim() ?? "";
-      if (actionLine) {
-        setAction(actionLine);
-        localStorage.setItem("pp-action", actionLine);
-      }
+      rememberAction(told);
+      rememberLoop(looped);
     }
-    if (item.prompt.trim()) {
-      if (next && next !== screen) loadedPrompt.current = item.prompt;
-      setPromptEdit(item.prompt);
-    }
-    if (next) setScreen(next);
-    document.querySelector(".stage")?.scrollTo({ top: 0 });
+    const same = ([false, true, "video"] as const).some((turns) => motionPrompt(marks, look, looped, told, name, next !== "kling", turns) === prompt);
+    setPromptEdit(same ? null : prompt);
+    setScreen(next);
+    setView("edit");
+    setError("");
   }
 
   async function useDrawn() {
@@ -543,8 +462,31 @@ export function App() {
   }
 
   function openScreen(next: Screen) {
+    if (next !== screen) setPromptEdit(null);
+    document.querySelector(".stage-main")?.scrollTo({ top: 0 });
     setScreen(next);
+    setView("edit");
     setError("");
+  }
+
+  function rememberName(value: string) {
+    setSetName(value);
+    localStorage.setItem("pp-name", value);
+  }
+
+  function rememberAction(value: string) {
+    setAction(value);
+    localStorage.setItem("pp-action", value);
+  }
+
+  function rememberDescription(value: string) {
+    setDescription(value);
+    localStorage.setItem("pp-description", value);
+  }
+
+  function rememberLoop(value: boolean) {
+    setLoop(value);
+    localStorage.setItem("pp-loop", value ? "1" : "0");
   }
 
   const selected = methodById(screen);
@@ -553,10 +495,10 @@ export function App() {
   const puppetSeconds = status.puppetSeconds;
   const takeReady = status.take && usable(status.takeSeconds);
   const puppetReady = usable(puppetSeconds);
-  const useUploaded = selected?.id !== "pose" && takeReady && (!puppetReady || puppetSource === "take");
+  const useUploaded = puppetSource === "take";
   const sourceSeconds = selected?.id === "pose"
     ? (usable(bodySeconds) ? bodySeconds : 0)
-    : useUploaded ? status.takeSeconds : puppetReady ? puppetSeconds : 0;
+    : useUploaded ? (takeReady ? status.takeSeconds : 0) : puppetReady ? puppetSeconds : 0;
   const priceLine = selected?.id === "kling" ? KLING_PRICES[quality] : motionPrice(sourceSeconds);
   const builtPrompt = selected
     ? motionPrompt(
@@ -572,19 +514,33 @@ export function App() {
   const sendPrompt = promptEdit ?? builtPrompt;
   const builtDrawPrompt = characterPrompt(drawText.trim(), style.trim() || "pixel art");
   const drawPrompt = drawPromptEdit ?? builtDrawPrompt;
-  const methodBlocked = !character || !status.fal || !sendPrompt.trim() || (selected?.kind === "motion" && sourceSeconds === 0);
 
-  function rememberName(value: string) {
-    setSetName(value);
-    localStorage.setItem("pp-name", value);
+  function missing() {
+    if (!status.ready) return "서버에 연결하는 중입니다.";
+    if (screen === "character") {
+      if (!status.key || !status.agent) return "그리려면 Cursor 키와 Cursor agent가 필요합니다. 그림 올리기는 지금도 됩니다.";
+      return drawText.trim() ? "" : "그릴 캐릭터를 적어 주세요.";
+    }
+    if (!status.fal) return "SpriteGen 폴더의 .env에 FAL_KEY를 넣고 새로고침하세요.";
+    if (!character) return "기준 캐릭터를 먼저 올려 주세요.";
+    if (screen === "kling" && !action.trim() && promptEdit === null) return "동작을 고르거나 적어 주세요.";
+    if (screen === "pose" && !sourceSeconds) return "3D 몸으로 영상을 먼저 만들어 주세요.";
+    if (screen === "puppet" && !sourceSeconds) return useUploaded ? "따라 할 영상을 올려 주세요." : "인형 그림으로 영상을 먼저 만들어 주세요.";
+    return sendPrompt.trim() ? "" : "보낼 문장이 비어 있습니다.";
   }
 
   async function generateMethod() {
     if (!character || !selected) return;
-    const videoNote = selected.id !== "puppet" ? "" : useUploaded ? `직접 올린 영상 ${status.takeSeconds.toFixed(1)}초` : `그림으로 만든 영상 ${puppetSeconds.toFixed(1)}초`;
-    const agreed = window.confirm(`${selected.title}\n${priceLine}${motionName ? `\n동작: ${motionName}` : ""}${videoNote ? `\n영상: ${videoNote}` : ""}\n\n화면의 보낼 문장을 그대로 보냅니다. 이 버튼은 유료 호출 한 번입니다. 영상이 끝나면 영상 위치 그대로 칸으로 저장합니다.`);
+    const follow = selected.id === "kling" ? "" : selected.id === "pose" ? "3D 몸 영상" : useUploaded ? "직접 올린 영상" : "인형 그림 영상";
+    const agreed = await ask({
+      title: `${motionName || "스프라이트"} 만들기`,
+      rows: [["방식", selected.title], ...(follow ? [["따라 할 영상", `${follow} ${sourceSeconds.toFixed(1)}초`] as [string, string]] : []), ["비용", priceLine]],
+      note: promptEdit === null ? "취소하면 비용이 없습니다." : "직접 고친 문장을 그대로 보냅니다. 취소하면 비용이 없습니다.",
+      ok: "유료로 만들기",
+      image: character,
+    });
     if (!agreed) return;
-    setShowSource(false);
+    showStage();
     setLive({ title: motionName ? `${selected.title} · ${motionName}` : selected.title, phase: "요청을 보내는 중입니다", since: Date.now() });
     await attempt("method", "영상 생성에 실패했습니다.", async () => {
       const body = await post<Result>("/api/generate-method", {
@@ -599,9 +555,9 @@ export function App() {
         video: selected.id === "puppet" && useUploaded ? "take" : "puppet",
         prompt: sendPrompt,
       });
-      setSets([{ ...body, prompt: sendPrompt }]);
-      setActive(0);
-      setFrame(0);
+      setMatteOffer(null);
+      setResult({ ...body, prompt: sendPrompt });
+      setView("result");
     });
     void loadHistory();
   }
@@ -622,7 +578,12 @@ export function App() {
       return;
     }
     const count = Math.max(2, Math.min(8, Math.round(puppetFrames)));
-    const agreed = window.confirm(`회색 인형 ${count}장\n동작: ${text}\n\n각 장마다 Cursor로 그림을 한 번 그립니다. 이 버튼은 유료 호출 ${count}번입니다.`);
+    const agreed = await ask({
+      title: `인형 그림 ${count}장을 그릴까요?`,
+      rows: [["동작", text], ["비용", `Cursor 유료 호출 ${count}번`]],
+      note: puppetShots.some((shot) => shot.image) ? "지금 있는 인형 그림은 새 그림으로 바뀝니다." : "취소하면 비용이 없습니다.",
+      ok: "그리기",
+    });
     if (!agreed) return;
     const token = ++stillToken.current;
     const next = fitPuppetShots([], count);
@@ -641,13 +602,13 @@ export function App() {
   async function putPuppetFiles(files: File[], start: number) {
     const list = files.filter((file) => /\.(png|jpe?g|webp)$/i.test(file.name)).slice(0, puppetFrames - start);
     if (!list.length) {
-      setPuppetFrameError("PNG, JPEG, WebP만 넣을 수 있습니다.");
+      setError("PNG, JPEG, WebP만 넣을 수 있습니다.");
       return;
     }
     try {
       const images: string[] = [];
       for (const file of list) images.push(await readStill(file));
-      setPuppetFrameError("");
+      setError("");
       setPuppetShots((existing) => {
         const shots = fitPuppetShots(existing, puppetFrames);
         images.forEach((image, offset) => {
@@ -657,7 +618,7 @@ export function App() {
         return shots;
       });
     } catch (caught) {
-      setPuppetFrameError(caught instanceof Error ? caught.message : "이미지를 읽지 못했습니다.");
+      setError(caught instanceof Error ? caught.message : "이미지를 읽지 못했습니다.");
     }
   }
 
@@ -666,19 +627,23 @@ export function App() {
     const text = action.trim();
     const feedback = shot?.feedback?.trim() ?? "";
     if (!shot || !text || text.length > 80) {
-      setPuppetFrameError("동작 설명을 80자 안으로 적어 주세요.");
+      setError("동작 설명을 80자 안으로 적어 주세요.");
       return;
     }
     if (feedback.length > 200) {
-      setPuppetFrameError("피드백은 200자 안으로 적어 주세요.");
+      setError("피드백은 200자 안으로 적어 주세요.");
       return;
     }
     const usePrev = Boolean(shot.usePrev) && index > 0;
     const useNext = Boolean(shot.useNext) && index < puppetShots.length - 1;
     const refs = [usePrev ? "앞 그림" : "", useNext ? "뒷 그림" : ""].filter(Boolean).join(", ");
-    const agreed = window.confirm(`${shot.label}만 다시 그리기\n동작: ${text}${feedback ? `\n고칠 점: ${feedback}` : ""}\n참고: ${refs || "없음"}\n\n이 버튼은 Cursor 유료 호출 한 번입니다.`);
+    const agreed = await ask({
+      title: `${shot.label} 그림만 다시 그릴까요?`,
+      rows: [["동작", text], ...(feedback ? [["고칠 점", feedback] as [string, string]] : []), ["참고", refs || "없음"], ["비용", "Cursor 유료 호출 1번"]],
+      note: "취소하면 비용이 없습니다.",
+      ok: "다시 그리기",
+    });
     if (!agreed) return;
-    setPuppetFrameError("");
     setRedrawIndex(index);
     setBusy("redraw");
     setError("");
@@ -697,7 +662,6 @@ export function App() {
       )));
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "이 장을 다시 그리지 못했습니다.";
-      setPuppetFrameError(message);
       setError(message);
     } finally {
       setRedrawIndex(null);
@@ -744,7 +708,7 @@ export function App() {
       const frames = body.frames;
       const sheet = body.sheet;
       const notes = body.notes ?? [];
-      setSets((current) => current.map((item, index) => index === active ? { ...item, frames, sheet, notes } : item));
+      setResult((current) => current?.folder === folder ? { ...current, frames, sheet, notes } : current);
       setMatteOffer(null);
       void loadHistory();
     });
@@ -771,74 +735,66 @@ export function App() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  function editShot(index: number, change: Partial<PuppetShot>) {
+    setPuppetShots((existing) => existing.map((shot, at) => (at === index ? { ...shot, ...change } : shot)));
+  }
+
   const making = Boolean(live) || (busy !== "" && !quietBusy.has(busy));
   const elapsed = Math.max(0, Math.round((now - (live?.since || busySince || now)) / 1000));
+  const blocked = missing();
+  const editing = view === "edit" && (screen === "pose" || screen === "character");
+  const offer = matteOffer && matteOffer.folder === result?.folder ? matteOffer : null;
+  const nameField = (
+    <label className="field">
+      <span>동작 이름</span>
+      <input value={setName} maxLength={40} placeholder="예: 강펀치" onChange={(event) => rememberName(event.target.value)} />
+    </label>
+  );
+  const promptField = (
+    <PromptField value={sendPrompt} edited={promptEdit !== null} onChange={setPromptEdit} onReset={() => setPromptEdit(null)}>
+      <label className="field">
+        <span>캐릭터의 무늬나 표식</span>
+        <input value={description} placeholder="예: 등에 흰 용 그림" onChange={(event) => rememberDescription(event.target.value)} />
+      </label>
+    </PromptField>
+  );
 
   return (
     <div className="app">
-      <header className="top">
-        <div className="brand">Sprite<span>Gen</span></div>
-        <nav className="menu">
-          {menu.map((group, index) => (
-            <div key={index} className="menu-group">
-              {group.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  title={item.hint}
-                  className={screen === item.id ? "active" : ""}
-                  onClick={() => openScreen(item.id)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
-      </header>
-      {making && (
-        <div className="live" role="status">
-          <strong>진행중</strong>
-          <span>{live?.title ?? "영상"}</span>
-          <span>{live?.phase ?? "요청을 보내는 중입니다"}</span>
-          <span>{elapsed}초</span>
-        </div>
-      )}
-      <main className="shell">
-        <section className="panel">
+      <section className="panel" aria-label="만들기">
+        <div className="panel-body">
+          <header className="brand">Sprite<span>Gen</span></header>
+          <button type="button" className="who" aria-pressed={screen === "character"} onClick={() => openScreen("character")}>
+            {character ? <img src={character} alt="" /> : <span className="who-empty" />}
+            <span>
+              <b>{character ? "기준 캐릭터" : "기준 캐릭터가 없습니다"}</b>
+              <small>{character ? "눌러서 바꾸기" : "눌러서 올리기"}</small>
+            </span>
+          </button>
+          <Segments label="만드는 방식" value={screen as MethodId} options={methodTabs} onChange={openScreen} />
+
           {screen === "character" && (
             <>
-              <h2>캐릭터</h2>
-              <p className="plain">세 방식 모두 이 그림 한 장을 기준으로 씁니다. 그림을 올리거나 Cursor로 그린 뒤 기준으로 삼으세요.</p>
-              <label>
-                <span>기준 캐릭터 올리기</span>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={(event) => void uploadCharacter(event.target.files?.[0])}
-                />
+              <Drop
+                {...imageFiles}
+                title="그림 올리기"
+                hint="PNG, JPEG, WebP. 여기에 끌어다 놓아도 됩니다."
+                disabled={Boolean(busy)}
+                onFiles={([file]) => void uploadCharacter(file)}
+                onReject={setError}
+              />
+              <label className="field">
+                <span>또는 글로 그리기</span>
+                <textarea value={drawText} placeholder="예: 빨간 머리띠를 한 격투가" onChange={(event) => setDrawText(event.target.value)} />
               </label>
-              {character && <img className="character-preview" src={character} alt="기준 캐릭터" />}
-              <div className="maker">
-                <p className="meta">Cursor로 그리기</p>
-                <label>
-                  <span>그릴 캐릭터</span>
-                  <textarea
-                    className="short"
-                    value={drawText}
-                    placeholder="그리고 싶은 캐릭터를 입력해주세요"
-                    onChange={(event) => setDrawText(event.target.value)}
-                  />
-                </label>
-                <label>
-                  <span>스타일</span>
-                  <select value={style} onChange={(event) => setStyle(event.target.value)}>
-                    <option value="pixel art">픽셀아트</option>
-                    <option value="chibi pixel art">치비</option>
-                    <option value="clean cartoon sprite">카툰</option>
-                  </select>
-                </label>
-                <label>
+              <Segments
+                label="그림 스타일"
+                value={style}
+                options={[{ id: "pixel art", label: "픽셀아트" }, { id: "chibi pixel art", label: "치비" }, { id: "clean cartoon sprite", label: "카툰" }]}
+                onChange={setStyle}
+              />
+              <PromptField value={drawPrompt} edited={drawPromptEdit !== null} onChange={setDrawPromptEdit} onReset={() => setDrawPromptEdit(null)}>
+                <label className="field">
                   <span>Cursor 모델</span>
                   <select
                     value={models.some((item) => item.id === model) ? model : "auto"}
@@ -847,478 +803,299 @@ export function App() {
                       localStorage.setItem("pp-model", event.target.value);
                     }}
                   >
-                    {models.map((item) => (
-                      <option key={item.id} value={item.id}>{item.label}</option>
-                    ))}
+                    {models.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
                   </select>
                 </label>
-                <FinalPrompt
-                  value={drawPrompt}
-                  edited={drawPromptEdit !== null}
-                  onChange={setDrawPromptEdit}
-                  onReset={() => setDrawPromptEdit(null)}
-                  note="이 문장이 그리기에서 Cursor로 전송됩니다."
-                />
-                <div className="actions">
-                  <button type="button" className="primary" disabled={Boolean(busy) || !drawText.trim() || !drawPrompt.trim() || !status.key} onClick={() => void drawWithCursor()}>
-                    {busy === "draw" ? "그리는 중" : "그리기"}
-                  </button>
-                </div>
-                {drawn && (
-                  <>
-                    <img className="character-preview" src={drawn} alt="Cursor가 그린 캐릭터 후보" />
-                    <div className="actions">
-                      <button type="button" className="primary" disabled={Boolean(busy) || !drawn} onClick={() => void useDrawn()}>기준으로 쓰기</button>
-                      <button type="button" disabled={Boolean(busy)} onClick={() => setDrawn("")}>버리기</button>
-                    </div>
-                  </>
-                )}
-              </div>
+              </PromptField>
             </>
           )}
-          {selected?.id === "puppet" && (
+
+          {screen === "kling" && (
             <>
-              <h2>{selected.title}</h2>
-              <section className="step">
-                <p className="meta">1. 기준 캐릭터</p>
-                {character ? <img className="character-preview" src={character} alt="기준 캐릭터" /> : <p className="error">캐릭터 메뉴에서 기준 그림을 먼저 고르세요.</p>}
-              </section>
-              <section className="step">
-                <p className="meta">2. 동작 이름</p>
-                <p className="plain">이 이름은 결과와 보낼 문장에 들어갑니다.</p>
-                <label>
-                  <span>동작 이름</span>
-                  <input value={setName} maxLength={40} onChange={(event) => rememberName(event.target.value)} />
-                </label>
-              </section>
-              <section className="step">
-                <p className="meta">3. 회색 인형 그림</p>
-                <p className="plain">각 장에 이미지를 직접 넣거나, 동작 설명으로 회색 인형을 그릴 수 있습니다. 한 장만 다시 그릴 때 참고할 앞 그림이나 뒷 그림을 체크할 수 있습니다. 체크하지 않으면 그 그림은 보내지 않습니다.</p>
-                <label>
-                  <span>동작 설명</span>
-                  <textarea
-                    className="short"
-                    value={action}
-                    placeholder="원하는 동작을 입력해주세요"
-                    onChange={(event) => {
-                      setAction(event.target.value);
-                      localStorage.setItem("pp-action", event.target.value);
+              <div className="chips" role="group" aria-label="자주 쓰는 동작">
+                {presets.map((item) => (
+                  <button
+                    key={item.name}
+                    type="button"
+                    aria-pressed={setName === item.name && action === item.action}
+                    onClick={() => {
+                      rememberName(item.name);
+                      rememberAction(item.action);
+                      rememberLoop(item.loop);
                     }}
-                  />
-                </label>
-                <label>
-                  <span>프레임 {puppetFrames}</span>
-                  <input
-                    type="range"
-                    min={2}
-                    max={8}
-                    value={puppetFrames}
-                    disabled={Boolean(busy)}
-                    onChange={(event) => {
-                      const count = Number(event.target.value);
-                      setPuppetFrames(count);
-                      localStorage.setItem("pp-puppet-frames", String(count));
-                    }}
-                  />
-                </label>
-                <label>
-                  <span>순서대로 이미지 넣기</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    multiple
-                    disabled={Boolean(busy)}
-                    onChange={(event) => {
-                      const input = event.target;
-                      void putPuppetFiles([...(input.files ?? [])], 0).finally(() => {
-                        input.value = "";
-                      });
-                    }}
-                  />
-                </label>
-                <div className="actions">
-                  <button type="button" className="primary" disabled={Boolean(busy) || !status.agent || !action.trim()} onClick={() => void makePuppetStills()}>
-                    {busy === "stills" ? `${Math.min(puppetFrames, puppetShots.filter((shot) => shot.image).length + 1)}/${puppetFrames} 그리는 중` : "회색 인형 만들기"}
+                  >
+                    {item.name}
                   </button>
-                </div>
-                {puppetFrameError && <p className="error">{puppetFrameError}</p>}
-                {puppetShots.length > 0 && (
-                  <div className="step-stills">
+                ))}
+              </div>
+              <label className="field">
+                <span>어떤 동작인가요?</span>
+                <textarea value={action} maxLength={80} placeholder="예: 주먹을 한 번 내지른다" onChange={(event) => rememberAction(event.target.value)} />
+              </label>
+              {nameField}
+              <label className="check">
+                <input type="checkbox" checked={loop} onChange={(event) => rememberLoop(event.target.checked)} />
+                <span>계속 반복되는 동작</span>
+              </label>
+              <Segments
+                label="품질"
+                value={quality}
+                options={[{ id: "standard", label: "스탠다드", hint: KLING_PRICES.standard }, { id: "pro", label: "프로", hint: KLING_PRICES.pro }]}
+                onChange={(next) => {
+                  setQuality(next);
+                  localStorage.setItem("pp-kling-quality", next);
+                }}
+              />
+              {promptField}
+            </>
+          )}
+
+          {screen === "pose" && (
+            <>
+              <p className="help">{usable(bodySeconds)
+                ? `캐릭터가 이 3D 몸 영상 ${bodySeconds.toFixed(1)}초를 따라 합니다. 자세를 바꿨으면 영상을 다시 만들어 주세요.`
+                : "3D 몸에서 자세를 잡고 영상 만들기를 누르면, 캐릭터가 그 영상을 따라 합니다."}</p>
+              {bodySeconds > 0 && <video className="clip" src={`/api/media?id=performance&motion=${workMotion}&t=${clipStamp}`} autoPlay loop muted playsInline />}
+              {nameField}
+              {promptField}
+            </>
+          )}
+
+          {screen === "puppet" && (
+            <>
+              <Segments
+                label="따라 할 영상"
+                value={puppetSource}
+                disabled={Boolean(busy)}
+                options={[{ id: "take", label: "영상 올리기" }, { id: "stills", label: "인형 그림으로" }]}
+                onChange={setPuppetSource}
+              />
+              {useUploaded ? (
+                <>
+                  {takeReady && <video className="clip" src={`/api/media?id=take&t=${takeStamp}`} controls autoPlay loop muted playsInline />}
+                  <Drop
+                    accept="video/mp4,video/webm"
+                    pattern={/\.(mp4|webm)$/i}
+                    title={busy === "take" ? "올리는 중" : takeReady ? "다른 영상 올리기" : "따라 할 영상 올리기"}
+                    hint={`MP4, WebM. ${MOTION_MIN_SECONDS}초에서 ${MOTION_MAX_SECONDS}초가 좋습니다.`}
+                    disabled={Boolean(busy)}
+                    onFiles={([file]) => void uploadTake(file)}
+                    onReject={setError}
+                  />
+                  {takeReady && status.takeTrimmed && <p className="help">{MOTION_MAX_SECONDS}초를 넘겨 앞 {MOTION_MAX_SECONDS - 1}초만 남겼습니다.</p>}
+                  {takeReady && status.takeExtendedFrom > 0 && <p className="help">원래 {status.takeExtendedFrom.toFixed(1)}초라서 동작을 늦춰 3초로 늘렸습니다.</p>}
+                </>
+              ) : (
+                <>
+                  <label className="field">
+                    <span>어떤 동작인가요?</span>
+                    <textarea value={action} maxLength={80} placeholder="예: 앉았다가 위로 주먹을 올려친다" onChange={(event) => rememberAction(event.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span>그림 {puppetFrames}장</span>
+                    <input
+                      type="range"
+                      min={2}
+                      max={8}
+                      value={puppetFrames}
+                      disabled={Boolean(busy)}
+                      onChange={(event) => {
+                        const count = Number(event.target.value);
+                        setPuppetFrames(count);
+                        localStorage.setItem("pp-puppet-frames", String(count));
+                      }}
+                    />
+                  </label>
+                  <div className="row">
+                    <button type="button" disabled={Boolean(busy) || !status.agent || !action.trim()} onClick={() => void makePuppetStills()}>
+                      {busy === "stills" ? `${Math.min(puppetFrames, puppetShots.filter((shot) => shot.image).length + 1)}/${puppetFrames} 그리는 중` : "인형 그림 그리기"}
+                    </button>
+                    <Drop {...imageFiles} title="그림 여러 장 넣기" compact multiple disabled={Boolean(busy)} onFiles={(files) => void putPuppetFiles(files, 0)} onReject={setError} />
+                  </div>
+                  <div className="shots">
                     {puppetShots.map((item, index) => (
-                      <figure
-                        key={`${item.label}-${item.image.length}`}
-                        onDragOver={(event) => event.preventDefault()}
-                        onDrop={(event) => {
-                          event.preventDefault();
-                          if (busy) return;
-                          const file = [...event.dataTransfer.files].find((entry) => /\.(png|jpe?g|webp)$/i.test(entry.name));
-                          if (file) void putPuppetFiles([file], index);
-                        }}
-                      >
-                        {item.image ? <img src={item.image} alt={item.label} /> : <div className="still-empty">비어 있음</div>}
+                      <figure key={index}>
+                        {item.image ? <img src={item.image} alt={`${item.label} 그림`} /> : <div className="shot-empty">비어 있음</div>}
                         <figcaption>{item.label}</figcaption>
-                        <label>
-                          <span>{item.image ? "이 장 바꾸기" : "이미지 넣기"}</span>
-                          <input
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp"
-                            disabled={Boolean(busy)}
-                            onChange={(event) => {
-                              const input = event.target;
-                              const file = input.files?.[0];
-                              void putPuppetFiles(file ? [file] : [], index).finally(() => {
-                                input.value = "";
-                              });
-                            }}
-                          />
-                        </label>
+                        <Drop {...imageFiles} title={item.image ? "바꾸기" : "넣기"} compact disabled={Boolean(busy)} onFiles={(files) => void putPuppetFiles(files, index)} onReject={setError} />
                         {item.image && (
-                          <>
-                            <textarea
-                              className="short"
-                              value={item.feedback ?? ""}
-                              placeholder="이 장에서 고치고 싶은 점을 입력해주세요"
-                              onChange={(event) => {
-                                const feedback = event.target.value;
-                                setPuppetShots((existing) => existing.map((shot, shotIndex) => (
-                                  shotIndex === index ? { ...shot, feedback } : shot
-                                )));
-                              }}
-                            />
-                            {index > 0 && (
-                              <label className="check">
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(item.usePrev)}
-                                  onChange={(event) => {
-                                    const usePrev = event.target.checked;
-                                    setPuppetShots((existing) => existing.map((shot, shotIndex) => (
-                                      shotIndex === index ? { ...shot, usePrev } : shot
-                                    )));
-                                  }}
-                                />
-                                <span>앞 그림</span>
-                              </label>
-                            )}
-                            {index < puppetShots.length - 1 && (
-                              <label className="check">
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(item.useNext)}
-                                  onChange={(event) => {
-                                    const useNext = event.target.checked;
-                                    setPuppetShots((existing) => existing.map((shot, shotIndex) => (
-                                      shotIndex === index ? { ...shot, useNext } : shot
-                                    )));
-                                  }}
-                                />
-                                <span>뒷 그림</span>
-                              </label>
-                            )}
-                            <button type="button" disabled={Boolean(busy)} onClick={() => void redrawPuppetFrame(index)}>
-                              {redrawIndex === index ? "그리는 중" : "이 장만 다시 그리기"}
-                            </button>
-                          </>
+                          <details className="more">
+                            <summary>다시 그리기</summary>
+                            <div className="stack">
+                              <textarea aria-label={`${item.label} 그림에서 고칠 점`} value={item.feedback} maxLength={200} placeholder="고칠 점" onChange={(event) => editShot(index, { feedback: event.target.value })} />
+                              {index > 0 && (
+                                <label className="check">
+                                  <input type="checkbox" checked={item.usePrev} onChange={(event) => editShot(index, { usePrev: event.target.checked })} />
+                                  <span>앞 그림 참고</span>
+                                </label>
+                              )}
+                              {index < puppetShots.length - 1 && (
+                                <label className="check">
+                                  <input type="checkbox" checked={item.useNext} onChange={(event) => editShot(index, { useNext: event.target.checked })} />
+                                  <span>뒤 그림 참고</span>
+                                </label>
+                              )}
+                              <button type="button" disabled={Boolean(busy)} onClick={() => void redrawPuppetFrame(index)}>
+                                {redrawIndex === index ? "그리는 중" : "이 장만 그리기"}
+                              </button>
+                            </div>
+                          </details>
                         )}
                       </figure>
                     ))}
                   </div>
-                )}
-              </section>
-              <section className="step">
-                <p className="meta">4. 회색 인형 영상</p>
-                <p className="plain">확인한 그림을 순서대로 이어 3초 참고 영상으로 저장합니다. 비용은 없습니다. 그림을 바꾸거나 넣은 뒤에는 영상을 다시 저장해야 다음 단계에 반영됩니다.</p>
-                <div className="actions">
-                  <button type="button" className="primary" disabled={Boolean(busy) || puppetShots.length !== puppetFrames || puppetShots.some((shot) => !shot.image)} onClick={() => void makePuppetClip()}>
-                    {busy === "clip" ? "영상 저장 중" : "이 그림들로 영상 만들기"}
+                  <button type="button" className="solid" disabled={Boolean(busy) || puppetShots.length !== puppetFrames || puppetShots.some((shot) => !shot.image)} onClick={() => void makePuppetClip()}>
+                    {busy === "clip" ? "영상 저장 중" : "이 그림들로 영상 만들기 (무료)"}
                   </button>
-                </div>
-                <p className="plain">{puppetReady && takeReady
-                  ? "그림으로 만든 영상과 직접 올린 영상이 둘 다 있습니다. 다음에 쓸 영상을 고르세요."
-                  : puppetReady
-                    ? `저장한 인형 영상 ${puppetSeconds.toFixed(1)}초가 다음 단계에 쓰입니다.`
-                    : takeReady
-                      ? `저장한 인형 영상이 없어 직접 올린 영상 ${status.takeSeconds.toFixed(1)}초를 씁니다.`
-                      : "확인한 그림으로 영상을 저장하거나, 직접 찍은 영상을 올리세요."}</p>
-                {puppetSeconds > 0 && (
-                  <video className="source-clip" src={`/api/media?id=puppet&motion=${workMotion}&t=${clipStamp}`} autoPlay loop muted playsInline />
-                )}
-                <label>
-                  <span>직접 올린 영상</span>
-                  <input type="file" accept="video/mp4,video/webm" onChange={(event) => void uploadTake(event.target.files?.[0])} />
-                </label>
-                {takeReady && (
-                  <>
-                    <p className="plain">
-                      올린 영상 {status.takeSeconds.toFixed(1)}초
-                      {status.takeTrimmed
-                        ? `. ${MOTION_MAX_SECONDS}초를 넘겨 앞 ${MOTION_MAX_SECONDS - 1}초만 남겼습니다.`
-                        : status.takeExtendedFrom > 0
-                          ? `. 원래 ${status.takeExtendedFrom.toFixed(1)}초라서 동작을 늦춰 3초로 늘렸습니다.`
-                          : "."}
-                    </p>
-                    <video className="source-clip" src={`/api/media?id=take&t=${takeStamp}`} controls autoPlay loop muted playsInline />
-                  </>
-                )}
-                {puppetReady && takeReady && (
-                  <div className="motions">
-                    <button type="button" className={puppetSource === "stills" ? "active" : ""} disabled={Boolean(busy)} onClick={() => setPuppetSource("stills")}>
-                      그림으로 만든 영상 {puppetSeconds.toFixed(1)}초
-                    </button>
-                    <button type="button" className={puppetSource === "take" ? "active" : ""} disabled={Boolean(busy)} onClick={() => setPuppetSource("take")}>
-                      직접 올린 영상 {status.takeSeconds.toFixed(1)}초
-                    </button>
-                  </div>
-                )}
-              </section>
-              <section className="step">
-                <p className="meta">5. 캐릭터 스프라이트</p>
-                <p className="plain">{useUploaded ? `직접 올린 영상 ${status.takeSeconds.toFixed(1)}초` : puppetReady ? `그림으로 만든 영상 ${puppetSeconds.toFixed(1)}초` : "저장한 영상"}를 기준 캐릭터가 따라 하고, 그 영상을 8칸으로 나눕니다. {priceLine}.</p>
-                <label>
-                  <span>한 줄 설명</span>
-                  <textarea
-                    value={description}
-                    placeholder="원하는 설명을 입력해주세요"
-                    onChange={(event) => {
-                      setDescription(event.target.value);
-                      localStorage.setItem("pp-description", event.target.value);
-                    }}
-                  />
-                </label>
-                <FinalPrompt
-                  value={sendPrompt}
-                  edited={promptEdit !== null}
-                  onChange={setPromptEdit}
-                  onReset={() => setPromptEdit(null)}
-                />
-                <p className="plain">확인 창을 닫으면 비용이 없습니다.</p>
-                <div className="actions">
-                  <button className="primary" type="button" disabled={Boolean(busy) || methodBlocked} onClick={() => void generateMethod()}>
-                    {busy === "method" ? "영상 만들고 칸 맞추는 중" : motionName ? `${motionName} 한 편 뽑기` : "한 편 뽑기"}
-                  </button>
-                </div>
-              </section>
-            </>
-          )}
-          {selected && selected.id !== "puppet" && (
-            <>
-              <h2>{selected.title}</h2>
-              {character && <ChosenCharacter image={character} />}
-              <p className="plain">{priceLine}. {selected.note}</p>
-              {selected.id === "kling" && (
-                <label>
-                  <span>품질</span>
-                  <select
-                    value={quality}
-                    onChange={(event) => {
-                      const next = event.target.value === "pro" ? "pro" : "standard";
-                      setQuality(next);
-                      localStorage.setItem("pp-kling-quality", next);
-                    }}
-                  >
-                    <option value="standard">Standard · {KLING_PRICES.standard}</option>
-                    <option value="pro">Pro · {KLING_PRICES.pro}</option>
-                  </select>
-                </label>
-              )}
-              <label>
-                <span>한 줄 설명</span>
-                <textarea
-                  value={description}
-                  placeholder="원하는 설명을 입력해주세요"
-                  onChange={(event) => {
-                    setDescription(event.target.value);
-                    localStorage.setItem("pp-description", event.target.value);
-                  }}
-                />
-              </label>
-              <label>
-                <span>동작 이름</span>
-                <input
-                  value={setName}
-                  maxLength={40}
-                  onChange={(event) => rememberName(event.target.value)}
-                />
-              </label>
-              {selected.id === "kling" && (
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={loop}
-                    onChange={(event) => {
-                      setLoop(event.target.checked);
-                      localStorage.setItem("pp-loop", event.target.checked ? "1" : "0");
-                    }}
-                  />
-                  <span>시작과 끝이 같은 동작</span>
-                </label>
-              )}
-              {selected.id !== "pose" && (
-                <label>
-                  <span>동작 설명</span>
-                  <textarea
-                    className="short"
-                    value={action}
-                    placeholder="원하는 동작을 입력해주세요"
-                    onChange={(event) => {
-                      setAction(event.target.value);
-                      localStorage.setItem("pp-action", event.target.value);
-                    }}
-                  />
-                </label>
-              )}
-              {selected.id === "pose" && (
-                <div className="maker">
-                  <p className="meta">3D 몸 영상</p>
-                  <p className="plain">{usable(bodySeconds)
-                    ? `이 동작의 3D 몸 영상 ${bodySeconds.toFixed(1)}초가 뽑기에 쓰입니다.`
-                    : "이 동작의 3D 몸 영상이 없습니다. 오른쪽에서 자세를 고치고 영상 만들기를 누르세요."}</p>
-                  {bodySeconds > 0 && (
-                    <video className="source-clip" src={`/api/media?id=performance&motion=${workMotion}&t=${clipStamp}`} autoPlay loop muted playsInline />
+                  {puppetSeconds > 0 && (
+                    <>
+                      <video className="clip" src={`/api/media?id=puppet&motion=${workMotion}&t=${clipStamp}`} autoPlay loop muted playsInline />
+                      <p className="help">지금 저장된 영상입니다. 그림을 바꿨으면 영상을 다시 만들어 주세요.</p>
+                    </>
                   )}
-                </div>
+                </>
               )}
-              {!character && <p className="error">캐릭터 메뉴에서 기준 그림을 먼저 올리세요.</p>}
-              <FinalPrompt
-                value={sendPrompt}
-                edited={promptEdit !== null}
-                onChange={setPromptEdit}
-                onReset={() => setPromptEdit(null)}
-              />
-              <p className="plain">확인 창을 닫으면 비용이 없습니다.</p>
-              <div className="actions">
-                <button
-                  className="primary"
-                  type="button"
-                  disabled={Boolean(busy) || methodBlocked}
-                  onClick={() => void generateMethod()}
-                >
-                  {busy === "method" ? "영상 만들고 칸 맞추는 중" : motionName ? `${motionName} 한 편 뽑기` : "한 편 뽑기"}
-                </button>
-              </div>
+              {nameField}
+              {promptField}
             </>
           )}
-          {error && <p className="error">{error}</p>}
-        </section>
-        <section className="stage">
-          {selected?.id === "pose" && !making && (
-            <BodyEditor
-              motion={workMotion}
-              motionLabel={motionName || "동작"}
-              busy={busy === "body"}
-              onMake={(frames) => void makeBodyClip({ frames })}
+        </div>
+        <footer className="panel-foot">
+          {blocked && <p>{blocked}</p>}
+          {screen === "character" ? (
+            <button type="button" className="make" disabled={making || Boolean(busy) || Boolean(blocked) || !drawPrompt.trim()} onClick={() => {
+              setView("edit");
+              showStage();
+              void drawWithCursor();
+            }}>
+              <b>{busy === "draw" ? "그리는 중" : "캐릭터 그리기"}</b>
+              <small>Cursor 1회</small>
+            </button>
+          ) : (
+            <button type="button" className="make" disabled={making || Boolean(busy) || Boolean(blocked)} onClick={() => void generateMethod()}>
+              <b>{making ? "만드는 중" : motionName ? `${motionName} 만들기` : "스프라이트 만들기"}</b>
+              <small>{priceLine}</small>
+            </button>
+          )}
+        </footer>
+      </section>
+
+      <main className={editing ? "stage" : "stage with-gallery"}>
+        <div className="stage-main">
+          {making && (
+            <Progress
+              title={live?.title ?? "만드는 중"}
+              phase={live?.phase ?? "요청을 보내는 중입니다"}
+              seconds={elapsed}
+              video={busy !== "draw" && !/Cursor|인형/.test(`${live?.title ?? ""}${live?.phase ?? ""}`)}
             />
           )}
-          {screen === "character" && !making && (
-            <SelectedCharacter image={character} onDrop={(file) => void uploadCharacter(file)} />
-          )}
-          {(screen !== "character" || making) && <>
-          {making ? (
-            <div className="progress-card" role="status">
-              <p className="progress-kicker">진행중</p>
-              <h2 className="result-name">{live?.title ?? "영상"}</h2>
-              <p className="plain">{live?.phase ?? "요청을 보내는 중입니다"}</p>
-              <p className="meta">{elapsed}초째</p>
-            </div>
-          ) : result && (
-            <>
-              <h2 className="result-name">{resultStamp(result)}</h2>
-              {result.folder && <p className="plain">SpriteGen/.gen/{result.folder}</p>}
-            </>
-          )}
-          <div className="player">
-            {making ? (
-              character
-                ? <img className="progress-still" src={character} alt="만들고 있는 영상의 기준 캐릭터" />
-                : <p className="meta">진행중</p>
-            ) : showSource && result?.video
-              ? <video src={result.video} autoPlay loop muted playsInline />
-              : result?.frames.length
-                ? <img src={result.frames[frame]} alt={resultStamp(result)} />
-                : result?.video
-                  ? <video src={result.video} autoPlay loop muted playsInline />
-                  : <p className="meta">아직 결과가 없습니다</p>}
-          </div>
-          {result && !making && result.frames.length > 0 && (
-            <div className="frame-pick">
-              {result.frames.map((src, index) => (
-                <button
-                  key={`${src}-${index}`}
-                  type="button"
-                  aria-label={`${index + 1}번 칸 저장`}
-                  onClick={() => void downloadFrame(index).catch((caught) => setError(caught instanceof Error ? caught.message : "칸을 받지 못했습니다."))}
-                >
-                  <img src={src} alt={`${index + 1}번 칸`} />
-                </button>
-              ))}
+          {(screen === "pose" || screen === "character") && (
+            <div className="views">
+              <Segments
+                label="큰 화면에 볼 것"
+                value={view}
+                options={[{ id: "edit", label: screen === "pose" ? "3D 포즈" : "기준 그림" }, { id: "result", label: "결과" }]}
+                onChange={setView}
+              />
             </div>
           )}
-          {result && !making && (
-            <>
-              {sets.length > 1 && (
-              <div className="sets">
-                {sets.map((item, index) => (
-                  <button key={`${item.source}-${item.motion}-${index}`} type="button" className={index === active ? "active" : ""} onClick={() => { setActive(index); setFrame(0); setShowSource(false); setMatteOffer(null); }}>
-                    {resultStamp(item)}
-                  </button>
-                ))}
-              </div>
+          {screen === "pose" && (
+            <div className="editor-slot" hidden={!editing}>
+              <BodyEditor
+                motion={workMotion}
+                motionLabel={motionName || "동작"}
+                busy={busy === "body"}
+                onMake={(frames) => void makeBodyClip({ frames })}
+              />
+            </div>
+          )}
+          {screen === "character" && editing && (
+            <div className="casting">
+              <figure>
+                {character ? <img src={character} alt="지금 기준 캐릭터" /> : <p>아직 그림이 없습니다. 그림을 올리거나 글로 그려 주세요.</p>}
+                <figcaption>지금 기준 캐릭터</figcaption>
+              </figure>
+              {drawn && (
+                <figure>
+                  <img src={drawn} alt="새로 그린 캐릭터" />
+                  <figcaption>새로 그린 캐릭터</figcaption>
+                  <div className="row">
+                    <button type="button" className="solid" disabled={Boolean(busy)} onClick={() => void useDrawn()}>기준으로 쓰기</button>
+                    <button type="button" disabled={Boolean(busy)} onClick={() => setDrawn("")}>버리기</button>
+                  </div>
+                </figure>
               )}
-              <div className="actions">
-                {result.video && result.frames.length > 0 && (
-                  <button type="button" onClick={() => { setShowSource((current) => !current); }}>
-                    {showSource ? "스프라이트 보기" : "원본 영상 보기"}
-                  </button>
-                )}
-                <button type="button" disabled={!result.folder || Boolean(busy) || result.frames.length === 0} onClick={() => void clearBackdrop()}>
-                  {busy === "matte" ? "배경 지우는 중" : "배경 투명화"}
-                </button>
-                <button type="button" className="end" disabled={!result.sheet} onClick={download}>시트 받기</button>
-              </div>
-              {matteOffer && matteOffer.folder === result.folder && (
-                <MatteChoices offer={matteOffer} busy={busy} onChoose={(pick) => void chooseMatte(pick)} />
+            </div>
+          )}
+          {!editing && (result ? (
+            <Player
+              key={result.folder ?? "new"}
+              name={resultName(result)}
+              detail={resultDetail(result)}
+              frames={result.frames}
+              video={result.video}
+              onSaveFrame={(index) => void downloadFrame(index).catch((caught) => setError(caught instanceof Error ? caught.message : "칸을 받지 못했습니다."))}
+              actions={(
+                <>
+                  {methodScreen(result.source) && result.prompt && <button type="button" onClick={reuseSettings}>이 설정 불러오기</button>}
+                  {result.folder && result.frames.length > 0 && (
+                    <button type="button" disabled={Boolean(busy)} onClick={() => void clearBackdrop()}>{busy === "matte" ? "배경 지우는 중" : "배경 지우기"}</button>
+                  )}
+                  {result.sheet && <button type="button" className="solid" onClick={download}>시트 받기</button>}
+                </>
               )}
-              {result.prompt && (
-                <div className="prompt-box">
-                  <p className="meta">입력된 프롬프트</p>
-                  <pre>{result.prompt}</pre>
+            >
+              {offer && (
+                <div className="matte" ref={showMatte}>
+                  <h2>어떤 배경으로 저장할까요?</h2>
+                  <img src={offer.compare} alt="A, B, C와 배경을 그대로 둔 D를 나란히 비교" />
+                  <div className="matte-picks">
+                    {([["a", offer.aHow], ["b", offer.bHow], ["c", offer.cHow], ["d", offer.dHow]] as const).map(([id, how]) => (
+                      <button key={id} type="button" disabled={Boolean(busy) || (id === "b" && !offer.hasB)} onClick={() => void chooseMatte(id)}>
+                        <b>{id.toUpperCase()}로 저장</b>
+                        <small>{how}</small>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
-            </>
-          )}
-          {history.length > 0 && (
-            <div className="history">
-              <p className="meta">지난 결과</p>
-              <div className="sets">
-                {history.map((item) => (
-                  <button key={item.folder} type="button" className={!making && result?.folder === item.folder ? "active" : ""} disabled={making} onClick={() => openSaved(item)}>
-                    {resultStamp(item)}
-                  </button>
-                ))}
-              </div>
+              <details className="more">
+                <summary>저장 위치와 보낸 문장</summary>
+                <div className="stack">
+                  {result.folder && <p className="help">SpriteGen/.gen/{result.folder}</p>}
+                  {result.notes.map((note) => <p key={note} className="help">{note}</p>)}
+                  {result.prompt && <pre>{result.prompt}</pre>}
+                </div>
+              </details>
+            </Player>
+          ) : (
+            <div className="empty">
+              <h1>첫 스프라이트를 만들어 보세요</h1>
+              <p>동작을 고르고 만들기를 누르면 여기에 8칸이 나옵니다.</p>
             </div>
-          )}
-          {result && !making && (
-            <>
-              {result.notes.length > 0 && <div className="score">{result.score}</div>}
-              {result.raw && <img className="raw" src={result.raw} alt="생성 원본 스트립" />}
-              <ul className="notes">
-                {result.notes.map((note) => <li key={note}>{note}</li>)}
-              </ul>
-            </>
-          )}
-          </>}
-        </section>
+          ))}
+        </div>
+        {!editing && history.length > 0 && (
+          <Gallery
+            items={history.map((item) => ({
+              folder: item.folder,
+              image: item.frames[Math.floor(item.frames.length / 2)] ?? "",
+              name: resultName(item),
+              detail: resultDetail(item),
+            }))}
+            current={result?.folder}
+            onOpen={openSaved}
+          />
+        )}
       </main>
-      <footer className="status">
-        <span>agent {status.agent ? "ready" : "missing"}</span>
-        <span>key {status.key ? "saved" : "empty"}</span>
-        <span>character {character ? "ready" : "empty"}</span>
-        <span>fal {status.fal ? "ready" : "empty"}</span>
-        <span>take {status.take ? "saved" : "empty"}</span>
-        <span>model {model}</span>
-        <span>{result ? result.source : "idle"}</span>
-      </footer>
+      {error && (
+        <div className="toast" role="alert">
+          <p>{error}</p>
+          <button type="button" onClick={() => setError("")}>닫기</button>
+        </div>
+      )}
+      <Ask question={question} onAnswer={reply} />
     </div>
   );
 }
