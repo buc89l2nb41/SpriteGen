@@ -5,7 +5,7 @@ import { clipUsesEnd, KLING_MODELS, MOTION_MODEL, PUPPET_SECONDS, type KlingQual
 import { motionPrompt } from "../src/motionPrompt";
 import { characterPath } from "./cursorImage";
 import { clearLive, setLive } from "./live";
-import { prepareMotionVideo, spriteFromVideo } from "./spriteVideo";
+import { prepareMotionVideo, spriteFromVideo, takePath, videoAspect } from "./spriteVideo";
 
 const QUEUE = "https://queue.fal.run";
 const TOKEN_URL = "https://rest.fal.ai/storage/auth/token?storage_type=fal-cdn-v3";
@@ -51,7 +51,7 @@ export async function falJson(url: string, key: string, scheme: string, body?: s
   return payload;
 }
 
-export async function prepareStill(source: string, destination: string) {
+export async function prepareStill(source: string, destination: string, aspect = 0) {
   const rendered = await sharp(source).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   const width = rendered.info.width;
   const height = rendered.info.height;
@@ -74,7 +74,7 @@ export async function prepareStill(source: string, destination: string) {
     });
   }
   const flat = await image.flatten({ background }).png().toBuffer();
-  const pad = stillPadding(placedWidth, placedHeight);
+  const pad = stillPadding(placedWidth, placedHeight, aspect);
   await sharp(flat).extend({ ...pad, background }).png().toFile(destination);
 }
 
@@ -136,7 +136,7 @@ function characterBounds(
   return { minX, minY, width: maxX - minX + 1, height: maxY - minY + 1 };
 }
 
-function stillPadding(width: number, height: number) {
+function stillPadding(width: number, height: number, aspect = 0) {
   let left = Math.max(8, Math.round(width * 0.25));
   let right = left;
   let bottom = Math.max(8, Math.round(height * 0.2));
@@ -159,6 +159,14 @@ function stillPadding(width: number, height: number) {
   const room = Math.max(0, Math.floor(canvasW / MIN_STILL_ASPECT) - canvasH);
   const head = Math.min(Math.round(height / 2), room);
   top += head;
+  canvasH += head;
+  // The result keeps this picture's shape, so it must be as wide as the video the body follows.
+  const wider = Math.ceil(canvasH * Math.min(aspect, MAX_STILL_ASPECT)) - canvasW;
+  if (wider > 0) {
+    const half = Math.floor(wider / 2);
+    left += half;
+    right += wider - half;
+  }
   return { top, right, bottom, left };
 }
 
@@ -296,10 +304,10 @@ export async function generateMotion(options: {
   if (!existsSync(characterPath)) throw new Error("기준 캐릭터 이미지를 먼저 올려 주세요.");
   if (!existsSync(options.videoPath)) throw new Error("따라갈 동작 영상이 없습니다.");
   const work = openWork();
-  const prompt = options.prompt?.trim() || motionPrompt(options.description, options.style, false, "", options.label ?? "", true);
+  const prompt = options.prompt?.trim() || motionPrompt(options.description, options.style, false, "", options.label ?? "", true, options.videoPath === takePath ? "video" : false);
   writeFileSync(path.join(work, "prompt.txt"), `${prompt}\n`, "utf8");
   const stillPath = path.join(work, "still.png");
-  await prepareStill(characterPath, stillPath);
+  await prepareStill(characterPath, stillPath, await videoAspect(options.videoPath));
   const videoFile = await prepareMotionVideo(options.videoPath, path.join(work, "motion.mp4"));
   setLive("기준 그림과 영상을 올리고 있습니다");
   const [imageUrl, videoUrl] = await Promise.all([

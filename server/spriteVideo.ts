@@ -208,6 +208,13 @@ async function frameAt(bin: string, file: string, time: number) {
   return result.stdout;
 }
 
+export async function videoAspect(file: string) {
+  if (!ffmpegPath) throw new Error("영상 크기를 읽을 ffmpeg가 없습니다.");
+  const { width, height } = await sharp(await frameAt(ffmpegPath, file, 0)).metadata();
+  if (!width || !height) throw new Error("영상 크기를 읽지 못했습니다.");
+  return width / height;
+}
+
 export async function spriteFromVideo(video: string, count: number) {
   if (!ffmpegPath) throw new Error("칸을 꺼낼 ffmpeg가 없습니다.");
   if (!existsSync(video)) throw new Error("만든 영상이 없습니다. 먼저 영상 테스트를 해 주세요.");

@@ -1,4 +1,4 @@
-export function motionPrompt(description: string, style: string, loop: boolean, action = "", label = "", followVideo = false, turns = false) {
+export function motionPrompt(description: string, style: string, loop: boolean, action = "", label = "", followVideo = false, turns: boolean | "video" = false) {
   return [
     "Keep the face, outfit, colors, and proportions of the reference image. Do not design a new character.",
     description ? `Markings on this same character, wherever they sit on the front, back, or side: ${description}.` : "",
@@ -6,7 +6,9 @@ export function motionPrompt(description: string, style: string, loop: boolean, 
     label ? `Name: ${label}.` : "",
     "Each moment is a different phase of the motion.",
     action ? `Action: ${action}.` : "",
-    turns ? "The body may turn, including from a side view until the back faces the camera." : "Side view, facing right the entire time and never turning around.",
+    turns === "video"
+      ? "Face the same way as the body in the reference video at every moment, and turn only when it turns."
+      : turns ? "The body may turn, including from a side view until the back faces the camera." : "Side view, facing right the entire time and never turning around.",
     loop
       ? "The clip starts and ends in exactly the same pose."
       : "Play the motion once from the starting pose. Do not repeat it as a seamless loop.",

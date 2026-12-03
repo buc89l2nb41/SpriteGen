@@ -566,7 +566,7 @@ export function App() {
         selected.id === "kling" ? action.trim() : "",
         motionName,
         selected.kind === "motion",
-        poseTick >= 0 && motionTurns(workMotion),
+        selected.id === "puppet" && useUploaded ? "video" : poseTick >= 0 && motionTurns(workMotion),
       )
     : "";
   const sendPrompt = promptEdit ?? builtPrompt;
