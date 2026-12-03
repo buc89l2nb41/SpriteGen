@@ -6,6 +6,7 @@ import path from "node:path";
 import { methodById, motionLabel, MOTION_FPS, MOTION_MAKE_FRAMES, MOTION_MIN_SECONDS, MOTION_MAX_SECONDS } from "../src/methods";
 import { characterPath, cleanModel, drawCharacter, drawPuppetFrame, findAgent, generatePoseCoords, listCursorModels, readKeyFile, readPoseJoints } from "./cursorImage";
 import { generateFalClip, generateMotion, generatePuppet, readFalKey, resumeOpenJobs } from "./falVideo";
+import { findClaude, readRetouch, retouch, saveSprites, type RetouchRequest, type SaveRequest } from "./compose";
 import type { PipelineResult } from "./pipeline";
 import { pngFile, saveCharacter } from "./characters";
 import { listHistory, resolveGenFile } from "./history";
@@ -128,6 +129,7 @@ export function apiPlugin(): Plugin {
             send(res, 200, {
               key: Boolean(readKeyFile(envPath)),
               agent: Boolean(findAgent()),
+              claude: Boolean(findClaude()),
               character: existsSync(characterPath),
               fal: Boolean(readFalKey(envPath)),
               take: take.ready,
@@ -443,6 +445,29 @@ export function apiPlugin(): Plugin {
               model: generated.model,
               video: `data:video/mp4;base64,${video}`,
             });
+            return;
+          }
+          if (req.method === "POST" && url.pathname === "/api/sprites") {
+            send(res, 200, { ok: true, folder: await saveSprites(JSON.parse((await readJson(req)) || "{}") as SaveRequest) });
+            return;
+          }
+          if (req.method === "GET" && url.pathname === "/api/retouch") {
+            send(res, 200, readRetouch(url.searchParams.get("folder") ?? ""));
+            return;
+          }
+          if (req.method === "POST" && url.pathname === "/api/retouch") {
+            const payload = JSON.parse((await readJson(req)) || "{}") as RetouchRequest;
+            const feedback = payload.feedback?.trim() ?? "";
+            if (!payload.sheets?.length || feedback.length > 300) {
+              send(res, 400, { error: "고칠 점은 300자 안으로 적어 주세요." });
+              return;
+            }
+            const apiKey = readKeyFile(envPath);
+            if (!apiKey && payload.by !== "claude" && payload.by !== "app") {
+              send(res, 400, { error: "Cursor API 키가 없습니다." });
+              return;
+            }
+            send(res, 200, { ok: true, ...await retouch({ ...payload, feedback }, apiKey) });
             return;
           }
           if (req.method === "POST" && url.pathname === "/api/clear-backdrop") {

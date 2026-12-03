@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import { clipUsesEnd, KLING_MODELS, MOTION_MODEL, PUPPET_SECONDS, type KlingQuality } from "../src/methods";
@@ -160,7 +160,7 @@ function stillPadding(width: number, height: number, aspect = 0) {
   const head = Math.min(Math.round(height / 2), room);
   top += head;
   canvasH += head;
-  // The result keeps this picture's shape, so it must be as wide as the video the body follows.
+  // The result keeps this picture's shape, so it must be wide enough for the motion.
   const wider = Math.ceil(canvasH * Math.min(aspect, MAX_STILL_ASPECT)) - canvasW;
   if (wider > 0) {
     const half = Math.floor(wider / 2);
@@ -273,7 +273,8 @@ export async function generateFalClip(options: {
   writeFileSync(path.join(work, "prompt.txt"), `${prompt}\n`, "utf8");
   setLive("기준 그림을 올리고 있습니다");
   const stillPath = path.join(work, "still.png");
-  await prepareStill(characterPath, stillPath);
+  // Square, so a stretched arm or leg stays inside the frame.
+  await prepareStill(characterPath, stillPath, 1);
   const imageUrl = await uploadImage(options.apiKey, stillPath);
   const generated = await runQueued({
     apiKey: options.apiKey,
@@ -309,6 +310,8 @@ export async function generateMotion(options: {
   const stillPath = path.join(work, "still.png");
   await prepareStill(characterPath, stillPath, await videoAspect(options.videoPath));
   const videoFile = await prepareMotionVideo(options.videoPath, path.join(work, "motion.mp4"));
+  // The next upload replaces the working video, and retouching needs the one this result followed.
+  copyFileSync(options.videoPath, path.join(work, "reference.mp4"));
   setLive("기준 그림과 영상을 올리고 있습니다");
   const [imageUrl, videoUrl] = await Promise.all([
     uploadImage(options.apiKey, stillPath),

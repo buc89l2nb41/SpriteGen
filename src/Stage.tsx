@@ -19,7 +19,7 @@ function useCuts(sources: string[]) {
   useEffect(() => {
     let stop = false;
     const load = async (limit?: number) => {
-      const cuts = await Promise.all(sources.map((src) => cutout(src, limit)));
+      const cuts = await Promise.all(sources.map((src) => cutout(src, limit, sources[0])));
       if (!stop) setMade({ key, cuts, full: !limit });
     };
     // Small pictures first, so the character is on stage right away.
@@ -32,7 +32,7 @@ function useCuts(sources: string[]) {
 }
 
 /** One character without its backdrop. Waits until it is near the screen, since a gallery can be long. */
-export function Actor(props: { src: string; alt?: string; small?: boolean }) {
+export function Actor(props: { src: string; first?: string; alt?: string; small?: boolean }) {
   const { src } = props;
   const [cut, setCut] = useState<Cut | null>(null);
   const spot = useRef<HTMLImageElement>(null);
@@ -42,7 +42,7 @@ export function Actor(props: { src: string; alt?: string; small?: boolean }) {
     const watch = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return;
       watch.disconnect();
-      void cutout(src, props.small ? small : undefined).then((made) => {
+      void cutout(src, props.small ? small : undefined, props.first).then((made) => {
         if (!stop) setCut(made);
       }).catch(() => {});
     }, { rootMargin: "200px" });
@@ -85,6 +85,8 @@ export function Player(props: {
   frames: string[];
   sheet: string;
   video?: string;
+  /** How long each frame stays, in sixtieths of a second. */
+  times?: number[];
   fileName: string;
   onError: (message: string) => void;
   actions: ReactNode;
@@ -106,9 +108,10 @@ export function Player(props: {
 
   useEffect(() => {
     if (!playing || frames.length < 2 || showVideo) return;
-    const timer = window.setInterval(() => setFrame((value) => (value + 1) % frames.length), 1000 / speed);
-    return () => window.clearInterval(timer);
-  }, [playing, speed, frames.length, showVideo]);
+    const hold = props.times ? ((props.times[at] ?? 6) * 1000) / 60 : 1000 / speed;
+    const timer = window.setTimeout(() => setFrame((at + 1) % frames.length), hold);
+    return () => window.clearTimeout(timer);
+  }, [playing, speed, frames.length, showVideo, at, props.times]);
 
   useEffect(() => {
     function key(event: KeyboardEvent) {
@@ -182,11 +185,13 @@ export function Player(props: {
           {frames.length > 1 && !showVideo && (
             <>
               <button type="button" className="play" onClick={() => setPlaying((value) => !value)}>{playing ? "멈춤" : "재생"}</button>
-              <label className="speed">
-                <span>속도</span>
-                <input type="range" min={3} max={16} value={speed} onChange={(event) => setSpeed(Number(event.target.value))} />
-                <output>초당 {speed}칸</output>
-              </label>
+              {props.times ? <span className="speed">칸마다 정한 시간으로 재생합니다</span> : (
+                <label className="speed">
+                  <span>속도</span>
+                  <input type="range" min={3} max={16} value={speed} onChange={(event) => setSpeed(Number(event.target.value))} />
+                  <output>초당 {speed}칸</output>
+                </label>
+              )}
             </>
           )}
           {cuts.length > 0 && !showVideo && (
@@ -215,7 +220,7 @@ export function Player(props: {
 }
 
 export function Gallery(props: {
-  items: { folder: string; image: string; name: string; detail: string }[];
+  items: { folder: string; image: string; first: string; name: string; detail: string }[];
   current?: string;
   onOpen: (folder: string) => void;
 }) {
@@ -225,7 +230,7 @@ export function Gallery(props: {
       <div className="gallery-list">
         {props.items.map((item) => (
           <button key={item.folder} type="button" aria-pressed={item.folder === props.current} onClick={() => props.onOpen(item.folder)}>
-            <span className="thumb">{item.image ? <Actor src={item.image} small /> : "영상만 있음"}</span>
+            <span className="thumb">{item.image ? <Actor src={item.image} first={item.first} small /> : "영상만 있음"}</span>
             <b>{item.name}</b>
             <small>{item.detail}</small>
           </button>

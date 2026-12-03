@@ -85,3 +85,6 @@ export function motionPrice(seconds: number) {
   if (!Number.isFinite(seconds) || seconds <= 0) return "영상 1초당 $0.126";
   return `${seconds.toFixed(1)}초 × $0.126 ≈ $${(seconds * 0.126).toFixed(2)}`;
 }
+
+/** The Cursor model that retouches when none is chosen. */
+export const RETOUCH_MODEL = "claude-opus-5-5-medium";

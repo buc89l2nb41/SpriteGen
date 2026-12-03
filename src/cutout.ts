@@ -1,3 +1,6 @@
+import { bounds, toDots, type Dots } from "./dots.ts";
+import { fillHairLarge, readHead, type Head } from "./hair.ts";
+
 export type Cut = {
   src: string;
   clear: boolean;
@@ -141,7 +144,24 @@ export function clearBackdrop(data: Uint8ClampedArray, width: number, height: nu
 
 const cuts = new Map<string, Promise<Cut>>();
 
-function loadImage(src: string) {
+let giveHead: (head: Head | null) => void = () => {};
+let knownHead = new Promise<Head | null>((resolve) => { giveHead = resolve; });
+
+/** Tells which character is being shown, so its black hair survives a black backdrop. */
+export async function setCharacter(src: string | null) {
+  let head: Head | null = null;
+  if (src) {
+    const image = await loadImage(src);
+    const art = clearPixels(image, image.width, image.height);
+    const height = bounds(art)?.height ?? 0;
+    head = readHead(height > 200 ? toDots(art, height / 90) : art);
+  }
+  giveHead(head);
+  knownHead = Promise.resolve(head);
+  cuts.clear();
+}
+
+export function loadImage(src: string) {
   return new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
@@ -166,7 +186,7 @@ function tintOf(data: Uint8ClampedArray): [number, number] {
   return [a, b];
 }
 
-async function cut(src: string, limit: number): Promise<Cut> {
+async function cut(src: string, limit: number, first: string): Promise<Cut> {
   const image = await loadImage(src);
   const scale = Math.min(1, limit / Math.max(image.width, image.height, 1));
   const width = Math.max(1, Math.round(image.width * scale));
@@ -182,7 +202,14 @@ async function cut(src: string, limit: number): Promise<Cut> {
   const data = picture.data;
   const corners = [0, width - 1, (height - 1) * width, height * width - 1];
   const ready = corners.filter((pixel) => data[pixel * 4 + 3] < 16).length > 1;
+  const black = !ready && Math.max(data[0], data[1], data[2]) < 48;
   if (!ready && !clearBackdrop(data, width, height)) return whole;
+  const head = black ? await knownHead : null;
+  if (head) {
+    const standing = first === src ? null : await cutout(first, limit);
+    const body = standing?.clear ? (1 - standing.top - standing.bottom) * height : bounds({ width, height, data })?.height ?? 0;
+    fillHairLarge({ width, height, data }, head, body);
+  }
 
   let [top, left, right, bottom] = [height, width, -1, -1];
   for (let y = 0; y < height; y++) {
@@ -209,10 +236,13 @@ async function cut(src: string, limit: number): Promise<Cut> {
   };
 }
 
-/** The picture without its backdrop. `limit` is the longest side in pixels, for small pictures on screen. */
-export function cutout(src: string, limit = 4096) {
+/**
+ * The picture without its backdrop. `limit` is the longest side in pixels, for small pictures on screen.
+ * `first` is the first frame of the same motion, where the character stands.
+ */
+export function cutout(src: string, limit = 4096, first = src) {
   const key = `${limit} ${src}`;
-  const made = cuts.get(key) ?? cut(src, limit);
+  const made = cuts.get(key) ?? cut(src, limit, first);
   cuts.set(key, made);
   made.catch(() => cuts.delete(key));
   return made;
@@ -232,4 +262,19 @@ export async function joinCells(cells: Cut[]) {
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve));
   if (!blob) throw new Error("시트를 만들지 못했습니다.");
   return blob;
+}
+
+/** The picture's own pixels at full size, without the backdrop. */
+export function clearPixels(source: CanvasImageSource, width: number, height: number, scale = 1): Dots & { black: boolean } {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) throw new Error("그림을 읽지 못했습니다.");
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const last = canvas.width * canvas.height - 1;
+  const black = data[3] > 15 && Math.max(data[0], data[1], data[2]) < 48;
+  if (data[3] > 15 || data[last * 4 + 3] > 15) clearBackdrop(data, canvas.width, canvas.height);
+  return { width: canvas.width, height: canvas.height, data, black };
 }

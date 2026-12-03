@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Retouch } from "./Bench";
 import { BodyEditor } from "./BodyEditor";
 import { Actor, Gallery, Player, Progress } from "./Stage";
 import { actorShotPngs } from "./actorShot";
 import { characterPrompt } from "./characterPrompt";
 import { actorPoses } from "./clips";
-import { cutout } from "./cutout";
+import { cutout, setCharacter as showCharacter } from "./cutout";
+import { picture, sheetOf, trim, type Cell } from "./material";
 import {
   KLING_PRICES,
   methodById,
@@ -37,6 +39,8 @@ type Result = {
   number?: number;
   at?: number;
   prompt?: string;
+  times?: number[];
+  reference?: string;
 };
 
 type HistoryItem = {
@@ -53,6 +57,8 @@ type HistoryItem = {
   sourceHeight?: number;
   cellWidth?: number;
   cellHeight?: number;
+  times?: number[];
+  reference?: string;
 };
 
 type Screen = "character" | MethodId;
@@ -81,6 +87,7 @@ const sourceLabels: Record<string, string> = {
   pose: "포즈참고",
   puppet: "영상참고",
   "puppet-video": "영상참고",
+  polish: "보정",
   "video-finish": "최근 영상",
   "still-finish": "자세 그림",
   cursor: "Cursor 스트립",
@@ -121,7 +128,7 @@ function methodScreen(source: string): MethodId | null {
   return null;
 }
 
-const quietBusy = new Set(["take", "body", "matte", "matte-choice", "use", "stills", "redraw", "clip"]);
+const quietBusy = new Set(["save", "take", "body", "matte", "matte-choice", "use", "stills", "redraw", "clip"]);
 const workMotion = "current";
 
 type PuppetShot = { image: string; label: string; feedback: string; usePrev: boolean; useNext: boolean };
@@ -224,6 +231,7 @@ export function App() {
     ready: false,
     key: false,
     agent: false,
+    claude: false,
     character: false,
     fal: false,
     take: false,
@@ -257,6 +265,7 @@ export function App() {
   const [clipStamp, setClipStamp] = useState(0);
   const [takeStamp, setTakeStamp] = useState(0);
   const [puppetSource, setPuppetSource] = useState<"stills" | "take">("take");
+  const [retouching, setRetouching] = useState(false);
   const [hue, setHue] = useState(255);
   const [question, setQuestion] = useState<Question | null>(null);
   const answer = useRef<((yes: boolean) => void) | null>(null);
@@ -291,6 +300,7 @@ export function App() {
       if (from) adoptMotion(from, workMotion);
       const picture = await fetch("/api/character");
       const pictureBody = await picture.json() as { character?: string | null };
+      if (!pictureBody.character) void showCharacter(null);
       if (pictureBody.character) setCharacter(pictureBody.character);
       else setScreen("character");
     })().catch(() => setError("SpriteGen 서버에 연결하지 못했습니다. 서버가 켜져 있는지 확인하고 새로고침하세요."));
@@ -306,6 +316,7 @@ export function App() {
   // The stage takes the color opposite the character's own, so any character stands out on it.
   useEffect(() => {
     if (!character) return;
+    void showCharacter(character).catch(() => showCharacter(null));
     void cutout(character, 160).then(({ tint: [a, b] }) => {
       if (a || b) setHue(Math.round((Math.atan2(b, a) * 180) / Math.PI + 540) % 360);
     }).catch(() => {});
@@ -414,6 +425,7 @@ export function App() {
     const item = history.find((entry) => entry.folder === folder);
     if (!item) return;
     setMatteOffer(null);
+    setRetouching(false);
     setResult(savedResult(item));
     setView("result");
     showStage();
@@ -570,6 +582,37 @@ export function App() {
       setView("result");
     });
     void loadHistory();
+  }
+
+  async function saveCells(cells: Cell[], name: string) {
+    await attempt("save", "결과를 저장하지 못했습니다.", async () => {
+      const arts = trim(cells);
+      const { folder } = await post<{ folder: string }>("/api/sprites", {
+        source: "polish",
+        name,
+        frames: arts.map((art) => picture(art)),
+        sheet: sheetOf(arts),
+        times: cells.map((cell) => cell.time),
+      });
+      const response = await fetch("/api/history");
+      const items = ((await response.json()) as { items?: HistoryItem[] }).items ?? [];
+      setHistory(items);
+      const saved = items.find((item) => item.folder === folder);
+      if (saved) setResult(savedResult(saved));
+      setRetouching(false);
+      setView("result");
+      showStage();
+    });
+  }
+
+  async function payForRetouch(question: Question | null, work: (step: (phase: string) => void, send: (body: object) => Promise<{ recipe?: unknown; order?: string }>) => Promise<void>) {
+    if (question && !(await ask(question))) return;
+    const since = Date.now();
+    const title = `보정 · ${result ? resultName(result) : ""}`;
+    await attempt("retouch", "보정하지 못했습니다.", () => work(
+      (phase) => setLive({ title, phase, since }),
+      (body) => post("/api/retouch", body),
+    ));
   }
 
   async function makeBodyClip(source: { frames: Frame[] }) {
@@ -1017,7 +1060,28 @@ export function App() {
               )}
             </div>
           )}
-          {!editing && (result ? (
+          {!editing && retouching && result && (
+            <Retouch
+              key={result.folder ?? "new"}
+              folder={result.folder ?? ""}
+              name={resultName(result)}
+              action={result.prompt?.match(/^Action:\s*(.+?)\.?\s*$/m)?.[1] ?? ""}
+              video={result.video}
+              reference={result.reference ?? history.find((item) => item.folder === result.folder)?.reference}
+              frames={result.frames}
+              character={character}
+              busy={making || Boolean(busy)}
+              saving={busy === "save"}
+              cursor={status.key && status.agent}
+              claude={status.claude}
+              models={models}
+              onPaid={payForRetouch}
+              onSave={(cells) => void saveCells(cells, resultName(result))}
+              onClose={() => setRetouching(false)}
+              onError={setError}
+            />
+          )}
+          {!editing && !retouching && (result ? (
             <Player
               key={result.folder ?? "new"}
               name={resultName(result)}
@@ -1025,9 +1089,18 @@ export function App() {
               frames={result.frames}
               video={result.video}
               sheet={result.sheet}
+              times={result.times}
               fileName={downloadStem(result)}
               onError={setError}
-              actions={methodScreen(result.source) && result.prompt && <button type="button" onClick={reuseSettings}>이 설정 불러오기</button>}
+              actions={(
+                <>
+                  {methodScreen(result.source) && result.prompt && <button type="button" onClick={reuseSettings}>이 설정 불러오기</button>}
+                  {!result.times && (result.video || result.frames.length > 1) && <button type="button" onClick={() => {
+                    setRetouching(true);
+                    showStage();
+                  }}>보정</button>}
+                </>
+              )}
             >
               {offer && (
                 <div className="matte" ref={showMatte}>
@@ -1047,7 +1120,7 @@ export function App() {
                 <summary>저장된 파일과 보낸 문장</summary>
                 <div className="stack">
                   {result.folder && <p className="help">SpriteGen/.gen/{result.folder}</p>}
-                  {result.folder && result.frames.length > 0 && (
+                  {result.folder && result.frames.length > 0 && !result.times && (
                     <div className="row">
                       <button type="button" disabled={Boolean(busy)} onClick={() => void clearBackdrop()}>{busy === "matte" ? "비교 그림 만드는 중" : "저장된 파일의 배경 지우기"}</button>
                       <span className="help">폴더에 있는 그림을 바꿉니다. 화면에서 받을 때는 필요 없습니다.</span>
@@ -1070,6 +1143,7 @@ export function App() {
             items={history.map((item) => ({
               folder: item.folder,
               image: item.frames[Math.floor(item.frames.length / 2)] ?? "",
+              first: item.frames[0] ?? "",
               name: resultName(item),
               detail: resultDetail(item),
             }))}

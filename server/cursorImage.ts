@@ -22,7 +22,7 @@ function redact(text: string) {
   return text.replace(/crsr_[A-Za-z0-9_-]+/g, "crsr_[redacted]");
 }
 
-function runAgent(agent: string, args: string[], apiKey: string, timeoutMs: number, cwd = root) {
+export function runAgent(agent: string, args: string[], apiKey: string, timeoutMs: number, cwd = root) {
   return new Promise<string>((resolve, reject) => {
     const child = spawn(agent, args, {
       cwd,
@@ -195,7 +195,7 @@ export async function drawPuppetFrame(options: {
   }
 }
 
-function readJsonObject(text: string): unknown {
+export function readJsonObject(text: string): unknown {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) return null;

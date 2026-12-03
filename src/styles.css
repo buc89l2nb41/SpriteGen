@@ -145,6 +145,8 @@ textarea.prompt { min-height: 220px; }
 .screen img, .screen video { position: absolute; z-index: 2; inset: 24px 24px 34px; width: calc(100% - 48px); height: calc(100% - 58px); object-fit: contain; image-rendering: pixelated; }
 .screen .stands { object-position: bottom; }
 .screen video { background: none; }
+.screen.bare { flex: 0 0 150px; background: none; }
+.bare + .deck { flex: 1; align-content: start; }
 .screen.check { background: repeating-conic-gradient(#3b393e 0 25%, #2c2a2e 0 50%) 0 0 / 28px 28px; }
 .screen.light { background: #fff; }
 .player:has(.screen.light) .stage-head { color: #111; }
@@ -161,6 +163,26 @@ textarea.prompt { min-height: 220px; }
 .play { min-width: 76px; }
 .lit .play { background: var(--ink) !important; color: #111; }
 .backs { width: 248px; }
+.grains { width: 320px; }
+.timed > div { position: relative; display: grid; gap: 4px; }
+.timed > div > button:first-child { width: 100%; }
+.timed input { min-height: 32px; padding: 2px 4px; border: 0; background: var(--spot); text-align: center; }
+.timed .drop-cell { position: absolute; right: 4px; top: 4px; width: 26px; height: 26px; min-height: 0; padding: 0; }
+.moments { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px; }
+.moments button { height: 92px; padding: 4px; }
+.lit .moments button[aria-pressed="true"] { background: var(--disc); outline: 2px solid var(--ink); outline-offset: -2px; }
+.moments img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+.screen:has(.beside) { --side: min(26%, 210px); }
+.screen:has(.beside) .stands { width: calc(100% - 48px - var(--side)); }
+.screen:has(.beside)::before, .screen:has(.beside)::after { left: calc(50% - var(--side) / 2); }
+.beside { position: absolute; z-index: 2; right: 20px; bottom: 70px; width: calc(var(--side) - 20px); padding: 10px; border-radius: 10px; background: var(--floor); }
+.screen .beside img { position: static; width: 100%; height: 130px; image-rendering: auto; }
+.beside figcaption { text-align: center; font-weight: 600; }
+.lit .tell .make:not(:disabled) { background: var(--red); }
+.lit .tell .make small { color: inherit; }
+.tell input, .tell textarea { flex: 1 1 260px; width: auto; }
+.tell select { width: auto; max-width: 260px; }
+.tell .segments { grid-auto-columns: 84px; }
 .lit .segments { background: var(--spot); }
 .lit .segments button:not([aria-pressed="true"]) { background: none; }
 .lit .help, .lit small, .lit summary, .lit .speed { color: oklch(0.86 0.03 var(--hue)); }

@@ -27,6 +27,9 @@ export type HistoryItem = {
   sourceHeight: number;
   cellWidth: number;
   cellHeight: number;
+  times?: number[];
+  /** The video this result was told to follow. */
+  reference?: string;
 };
 
 function fileUrl(folder: string, name: string) {
@@ -71,7 +74,7 @@ function readJob(dir: string) {
   const file = path.join(dir, "job.json");
   if (!existsSync(file)) return {};
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as { model?: string; source?: string };
+    return JSON.parse(readFileSync(file, "utf8")) as { model?: string; source?: string; times?: number[] };
   } catch {
     return {};
   }
@@ -94,8 +97,9 @@ export function listHistory(): HistoryItem[] {
     const video = existsSync(path.join(dir, "generated.mp4"));
     const still = existsSync(path.join(dir, "generated.png"));
     const strip = existsSync(path.join(dir, "strip.png"));
-    if (!video && !still && !strip) continue;
     const job = readJob(dir);
+    const made = job.source === "polish" || job.source === "compose";
+    if (!video && !still && !strip && !made) continue;
     const source = job.source
       ?? modelSources[job.model ?? ""]
       ?? (strip ? "cursor" : still ? "fal-pose" : "video");
@@ -122,6 +126,8 @@ export function listHistory(): HistoryItem[] {
       video: video ? fileUrl(name, "generated.mp4") : "",
       prompt: readPrompt(dir),
       ...fit,
+      times: made ? job.times : undefined,
+      reference: ["reference.mp4", "motion.mp4"].filter((file) => existsSync(path.join(dir, file))).map((file) => fileUrl(name, file))[0],
     });
   }
   return found
@@ -134,7 +140,7 @@ export function resolveGenFile(folder: string, name: string) {
   if (!/^[A-Za-z0-9_-]+$/.test(folder)) return null;
   if (name.includes("\\") || name.split("/").includes("..")) return null;
   const library = folder === "characters" && (/^[A-Za-z0-9_-]+\/image\.png$/.test(name) || /^[^/]+\.(png|jpe?g|webp)$/i.test(name));
-  if (!library && !/^(generated\.mp4|generated\.png|strip\.png|sprites\/[A-Za-z0-9_-]+\.png|frames\/frame_\d+\.png|matte\/compare\.png)$/.test(name)) return null;
+  if (!library && !/^((?:generated|reference|motion)\.mp4|generated\.png|strip\.png|sprites\/[A-Za-z0-9_-]+\.png|frames\/frame_\d+\.png|matte\/compare\.png)$/.test(name)) return null;
   const full = path.resolve(genDir, folder, name);
   const relative = path.relative(genDir, full);
   if (relative.startsWith("..") || path.isAbsolute(relative)) return null;
