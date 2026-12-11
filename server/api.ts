@@ -12,6 +12,7 @@ import { pngFile, saveCharacter } from "./characters";
 import { listHistory, resolveGenFile } from "./history";
 import { deletePose, listPoses, savePose } from "./poseLibrary";
 import { clearLive, readLive, setLive } from "./live";
+import { checkKey, describeKey, falBalance, refuseElsewhere, writeKey, type KeyId } from "./keys";
 import {
   buildMatteOptions,
   chooseMatte,
@@ -74,8 +75,43 @@ export function apiPlugin(): Plugin {
       });
       server.middlewares.use(async (req, res, next) => {
         if (!req.url?.startsWith("/api/")) return next();
+        const refused = refuseElsewhere(req.headers, req.method ?? "GET", server.config.server.port ?? 5174);
+        if (refused) {
+          send(res, 403, { error: refused });
+          return;
+        }
         try {
           const url = new URL(req.url, "http://localhost");
+          if (url.pathname === "/api/keys") {
+            if (req.method === "POST" || req.method === "DELETE") {
+              const payload = req.method === "POST"
+                ? JSON.parse((await readJson(req)) || "{}") as { id?: string; value?: unknown }
+                : { id: url.searchParams.get("id") ?? "", value: undefined };
+              const id = payload.id === "fal" || payload.id === "cursor" ? payload.id as KeyId : null;
+              if (!id) {
+                send(res, 400, { error: "어느 키인지 알 수 없습니다." });
+                return;
+              }
+              if (req.method === "POST") {
+                const value = typeof payload.value === "string" ? payload.value.trim() : payload.value;
+                const wrong = checkKey(value);
+                if (wrong) {
+                  send(res, 400, { error: wrong });
+                  return;
+                }
+                writeKey(envPath, id, value as string);
+              } else writeKey(envPath, id, null);
+            } else if (req.method !== "GET") {
+              send(res, 405, { error: "지원하지 않는 요청입니다." });
+              return;
+            }
+            send(res, 200, { fal: describeKey(envPath, "fal"), cursor: describeKey(envPath, "cursor") });
+            return;
+          }
+          if (req.method === "GET" && url.pathname === "/api/fal-balance") {
+            send(res, 200, await falBalance(readFalKey(envPath), url.searchParams.has("fresh")));
+            return;
+          }
           if (req.method === "GET" && url.pathname === "/api/live") {
             send(res, 200, { live: readLive() });
             return;

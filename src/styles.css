@@ -88,6 +88,18 @@ textarea.prompt { min-height: 220px; }
 .panel-body { display: grid; grid-auto-rows: max-content; align-content: start; gap: 16px; padding: 18px 20px 24px; overflow-y: auto; }
 .brand { font-size: 22px; font-weight: 800; letter-spacing: -0.05em; line-height: 1; text-transform: uppercase; }
 .brand span { color: var(--red-up); }
+.brand-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.brand-row .brand { flex: none; white-space: nowrap; }
+.keys { display: flex; gap: 10px; white-space: nowrap; min-height: 30px; padding: 3px 8px; border-radius: 8px; background: var(--raised); font-size: 13px; font-weight: 600; }
+.keys span, .key-head span { display: inline-flex; align-items: center; gap: 5px; }
+.keys span::before, .key-head span::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #6c686e; }
+.keys .on::before, .key-head .on::before { background: #39d07a; }
+.keys .off { color: var(--soft); }
+.key-dialog p { color: var(--soft); }
+.key-row { display: grid; gap: 6px; padding: 14px; border-radius: 10px; background: var(--raised); }
+.key-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.key-head span { color: var(--soft); font-size: 13px; }
+.key-row input { flex: 1 1 200px; width: auto; }
 .who { display: flex; align-items: center; gap: 14px; width: 100%; padding: 8px; text-align: left; }
 .who { background: none; }
 .who-face { display: grid; place-items: end center; width: 72px; height: 80px; flex: none; padding: 6px 4px 4px; border-radius: 8px; background: linear-gradient(var(--wall) 78%, var(--spot) 78%); overflow: hidden; }

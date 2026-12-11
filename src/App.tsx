@@ -18,6 +18,7 @@ import {
   type MethodId,
 } from "./methods";
 import { motionPrompt } from "./motionPrompt";
+import { KeyButton } from "./Keys";
 import { Ask, Drop, PromptField, Segments, type Question } from "./parts";
 import { adoptMotion, clearPoseStore, motionTurns, subscribeMotions, type Frame } from "./pose";
 
@@ -540,10 +541,11 @@ export function App() {
   function missing() {
     if (!status.ready) return "서버에 연결하는 중입니다.";
     if (screen === "character") {
-      if (!status.key || !status.agent) return "그리려면 Cursor 키와 Cursor agent가 필요합니다. 그림 올리기는 지금도 됩니다.";
+      if (!status.key) return "그리려면 왼쪽 위 키 버튼에서 Cursor 키를 넣어 주세요. 그림 올리기는 지금도 됩니다.";
+      if (!status.agent) return "그리려면 Cursor agent가 필요합니다. 그림 올리기는 지금도 됩니다.";
       return drawText.trim() ? "" : "그릴 캐릭터를 적어 주세요.";
     }
-    if (!status.fal) return "SpriteGen 폴더의 .env에 FAL_KEY를 넣고 새로고침하세요.";
+    if (!status.fal) return "왼쪽 위 키 버튼에서 fal.ai 키를 넣어 주세요.";
     if (!character) return "기준 캐릭터를 먼저 올려 주세요.";
     if (screen === "kling" && !action.trim() && promptEdit === null) return "동작을 고르거나 적어 주세요.";
     if (screen === "pose" && !sourceSeconds) return "3D 몸으로 영상을 먼저 만들어 주세요.";
@@ -795,7 +797,10 @@ export function App() {
     <div className="app" style={{ "--hue": hue } as CSSProperties}>
       <section className="panel" aria-label="만들기">
         <div className="panel-body">
-          <header className="brand">Sprite<span>Gen</span></header>
+          <header className="brand-row">
+            <span className="brand">Sprite<span>Gen</span></span>
+            <KeyButton refreshAt={history.length} onChange={() => void refresh()} />
+          </header>
           <button type="button" className="who" aria-pressed={screen === "character"} onClick={() => openScreen("character")}>
             <span className="who-face">{character && <Actor src={character} small />}</span>
             <span>
